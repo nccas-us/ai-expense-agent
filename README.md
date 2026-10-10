@@ -1,0 +1,100 @@
+# AI Expense Agent
+
+An AI-assisted expense processing platform for employee receipts, policy compliance, duplicate detection, approvals, and accounting/ERP integration.
+
+## Vision
+Reduce the manual work of expense reporting without giving an LLM uncontrolled authority over financial actions.
+
+The system turns a receipt into a structured, auditable workflow:
+
+```text
+Employee uploads receipt
+        |
+        v
+Receipt stored + hashed
+        |
+        v
+AI/OCR extraction
+        |
+        v
+Schema + business validation
+        |
+        +--> missing/uncertain data --> employee clarification
+        |
+        v
+Category + duplicate detection + policy evaluation
+        |
+        v
+Risk/confidence decision
+      /   |   \
+     /    |    \
+AUTO   REVIEW   REJECT recommendation
+  |       |          |
+  |       v          v
+  |    Manager/   Finance/Human
+  |    Finance     review
+  |       |
+  +-------+
+      |
+      v
+Expense claim
+      |
+      v
+ERP/accounting adapter
+      |
+      v
+Audit trail + status
+```
+
+## MVP Capabilities
+- Receipt image/PDF upload.
+- AI extraction of merchant, date, amount, tax/tip, currency, and line items when available.
+- Structured validation and confidence handling.
+- Expense categorization.
+- Duplicate detection.
+- Configurable expense policy checks.
+- Auto-process/review/reject-recommendation decisioning.
+- Human approval workflow.
+- Expense claim lifecycle and immutable audit events.
+- Pluggable ERP/accounting integration layer.
+
+## Proposed Stack
+- Python 3.12+
+- FastAPI
+- PostgreSQL
+- SQLAlchemy + Alembic
+- Pydantic
+- Anthropic Claude via a provider abstraction
+- Docker Compose
+- React/TypeScript UI after API workflow is stable
+
+## Documentation
+- `CLAUDE.md` — instructions for Claude Code and project engineering rules.
+- `docs/REQUIREMENTS.md` — functional and non-functional requirements.
+- `docs/ARCHITECTURE.md` — system components, boundaries, and deployment view.
+- `docs/DESIGN.md` — workflows, orchestration, policy engine, and AI behavior.
+- `docs/DATA_MODEL.md` — entities and relationships.
+- `docs/API_SPEC.md` — initial REST API contract.
+- `docs/SECURITY.md` — security/privacy/authorization requirements.
+- `docs/TESTING_EVALUATION.md` — software tests and AI evaluation strategy.
+- `docs/ROADMAP.md` — phased implementation plan.
+- `docs/DECISIONS.md` — architecture decision log.
+
+## Quickstart
+Requires Python 3.12+ and Docker. Phase 0 (project skeleton) is complete; see `docs/ROADMAP.md` for what comes next.
+
+```bash
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
+pip install -e ".[dev]"
+cp .env.example .env
+docker compose up -d --wait        # Postgres on localhost:55432
+alembic upgrade head
+uvicorn --factory app.main:create_app --reload
+curl localhost:8000/api/v1/ready   # {"status":"ready","checks":{"database":"ok"}}
+pytest
+```
+
+API docs are served at `http://localhost:8000/docs`. `CLAUDE.md` has the full command reference.
+
+## Product Positioning
+This is not intended to replace a full ERP. It is an **AI-native expense workflow layer** that can integrate with ERP/accounting platforms such as ERPNext/Frappe, QuickBooks, or other enterprise systems through adapters.

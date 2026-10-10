@@ -1,0 +1,288 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Current Repository State
+**Phase 0 is complete (2026-10-10). Next: Phase 1, receipt intake.** What exists today:
+- `app/main.py`: the `create_app(settings)` factory. Settings, DB engine and session factory live on `app.state` (no module globals); dependencies in `app/api/dependencies.py` read from there.
+- `GET /api/v1/health` (liveness, no dependencies) and `GET /api/v1/ready` (503 when the DB is unreachable). An `X-Request-ID` middleware echoes safe client IDs and replaces unsafe ones.
+- `app/persistence/db.py`: `Base` with a constraint naming convention, plus engine/session factories. Sync SQLAlchemy 2 + psycopg 3 (ADR-006).
+- Alembic in `migrations/` with an empty baseline revision `0001`. `env.py` reads `DATABASE_URL` from `Settings`, never from `alembic.ini`. Import new model modules in `migrations/env.py` so autogenerate sees them.
+- No domain, AI, or receipt code yet. The other directories in "Repository Structure" are targets; create them when the phase that needs them starts.
+
+Local gotchas:
+- Docker Postgres is on host port **55432** because this machine already runs local Postgres servers on 5432 and 5433.
+- AVG antivirus intercepts HTTPS. The venv's upgraded pip (≥ 24.2) uses the Windows trust store; a fresh venv's bundled pip needs `--use-feature=truststore` for its first `pip install --upgrade pip`.
+
+## Project Mission
+Build a production-oriented **AI Expense Agent** that helps employees submit expenses and helps managers/finance teams review them safely and efficiently.
+
+The core workflow is:
+
+`Receipt/Invoice -> AI extraction -> validation -> categorization -> duplicate detection -> policy check -> confidence/risk decision -> human approval when required -> expense claim creation -> accounting/ERP integration -> audit trail`
+
+This project should begin as a focused MVP, not a full ERP replacement.
+
+## Product Principles
+- **Human-in-the-loop by default for consequential actions.** The AI may recommend; configurable policy determines what can be auto-processed.
+- **Deterministic controls beat prompts.** Monetary thresholds, required fields, approval limits, permissions, and policy rules belong in code/configuration.
+- **Every AI decision must be explainable.** Store inputs, tool results, decision reason, model/version, confidence, and final human outcome.
+- **Never trust model output directly.** Validate all structured output with schemas and business rules.
+- **Idempotency is required.** Retried uploads, tool calls, webhooks, and submissions must not create duplicate expenses or payments.
+- **Least privilege.** The agent must receive only the tools and data needed for the current task.
+- **Privacy by design.** Receipts may contain sensitive personal and financial data. Do not log raw secrets or unnecessary PII.
+- **Provider modularity.** Claude is the default LLM, but domain services must not depend directly on one model vendor.
+- **Keep the MVP narrow.** Do not introduce multi-agent systems, vector databases, event buses, or elaborate infrastructure unless a concrete requirement needs them.
+
+## MVP Scope
+Implement these capabilities first:
+1. Upload receipt image/PDF.
+2. Extract merchant, date, total, currency, tax, tip, line items when available, and payment hints.
+3. Validate required fields and detect low-confidence extraction.
+4. Categorize expense.
+5. Detect likely duplicate expense submissions.
+6. Check expense against configurable company policy.
+7. Produce a decision: `AUTO_PROCESS`, `REVIEW`, or `REJECT_RECOMMENDATION`.
+8. Create an expense claim/draft.
+9. Route review-required claims to an approver.
+10. Capture approval/rejection and comments.
+11. Maintain a complete immutable audit history.
+12. Provide adapter interfaces for ERP/accounting integration; implement one mock adapter first.
+
+## Non-Goals for MVP
+Do not build these unless explicitly requested:
+- Payroll.
+- General ledger/accounting engine.
+- Full travel booking.
+- Corporate card issuing.
+- Autonomous payment execution.
+- Broad personal finance features.
+- Multi-agent orchestration.
+- RAG/vector search for simple policy rules that can be represented structurally.
+
+## Preferred Technology Stack
+### Backend
+- Python 3.12+
+- FastAPI
+- Pydantic v2
+- SQLAlchemy 2.x + Alembic
+- PostgreSQL
+- Pytest
+- Ruff for linting and formatting (`ruff format`; no separate Black)
+- mypy (with the Pydantic plugin) for type checking
+
+### AI
+- Anthropic Claude as default model provider.
+- Use provider abstraction under `app/ai/providers/`.
+- Use structured JSON/schema outputs wherever possible.
+- Tool calls must map to typed application services, never arbitrary shell/database access.
+- Start with an explicit orchestrator/state machine in application code.
+- Add LangGraph only if checkpointing, complex branching, resumability, or long-running workflows clearly justify it.
+
+### Frontend
+For MVP, API-first is acceptable. If UI work is requested:
+- React + TypeScript
+- Vite
+- Minimal component library
+- Keep business rules on the backend.
+
+### Infrastructure
+- Docker Compose for local development.
+- PostgreSQL container.
+- Object storage abstraction; local filesystem/MinIO in development, S3-compatible storage in production.
+- Secrets only through environment variables/secret manager; never commit secrets.
+
+## Repository Structure
+Use this structure unless there is a strong reason to change it:
+
+```text
+ai-expense-agent/
+├── CLAUDE.md
+├── README.md
+├── pyproject.toml
+├── .env.example
+├── docker-compose.yml
+├── docker/postgres/init.sql   # creates expense_test DB
+├── alembic.ini
+├── migrations/              # Alembic env + versions/
+├── .github/workflows/ci.yml
+├── app/
+│   ├── main.py
+│   ├── api/
+│   │   ├── routes/
+│   │   └── dependencies.py
+│   ├── domain/
+│   │   ├── expenses/
+│   │   ├── policies/
+│   │   ├── approvals/
+│   │   └── audit/
+│   ├── services/
+│   ├── ai/
+│   │   ├── orchestrator.py
+│   │   ├── schemas.py
+│   │   ├── prompts/
+│   │   └── providers/
+│   ├── integrations/
+│   │   ├── accounting/
+│   │   ├── erp/
+│   │   └── notifications/
+│   ├── persistence/
+│   │   ├── models/
+│   │   └── repositories/
+│   ├── security/
+│   └── config.py
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── fixtures/
+└── docs/
+    ├── REQUIREMENTS.md
+    ├── ARCHITECTURE.md
+    ├── DESIGN.md
+    ├── DATA_MODEL.md
+    ├── API_SPEC.md
+    ├── SECURITY.md
+    ├── TESTING_EVALUATION.md
+    ├── ROADMAP.md
+    └── DECISIONS.md
+```
+
+## Domain Rules
+- Money is stored using exact decimal types, never binary floating point.
+- Every amount includes a currency.
+- Preserve original receipt artifact and its hash.
+- A duplicate check must use more than one signal (e.g. employee + merchant + amount + date + receipt hash).
+- AI extraction confidence must be stored per important field where feasible.
+- Policy evaluation must return machine-readable rule results, not only free text.
+- Auto-processing must be controlled by configurable thresholds and rule outcomes.
+- Payment execution is outside the MVP and must never be silently added.
+
+## Agent Tool Contract
+Initial agent tools should correspond to application services like:
+- `extract_receipt(receipt_id)`
+- `validate_expense(expense_draft)`
+- `categorize_expense(expense_draft)`
+- `find_duplicates(expense_draft)`
+- `check_policy(expense_draft, employee_context)`
+- `create_expense_claim(expense_draft)`
+- `request_approval(claim_id, approver_id)`
+- `get_claim_status(claim_id)`
+
+Each tool must:
+- Have typed input/output schemas.
+- Validate authorization.
+- Be idempotent where writes occur.
+- Emit audit events.
+- Avoid returning unnecessary sensitive data.
+- Return explicit error types rather than vague strings.
+
+## Decision Model
+The orchestrator should produce one of:
+- `AUTO_PROCESS`: all required data present, no policy violation, low risk, high confidence, within configured thresholds.
+- `REVIEW`: uncertainty, missing information, warning-level policy issue, possible duplicate, or amount/risk requiring human approval.
+- `REJECT_RECOMMENDATION`: clear disallowed policy outcome or confirmed duplicate. Human/process policy decides whether the system can finalize rejection.
+
+Never let an LLM alone decide monetary thresholds, approval authority, or permission boundaries.
+
+## Coding Standards
+- Prefer small, testable functions and explicit interfaces.
+- Favor domain/application services over putting business logic in API routes.
+- Avoid global mutable state.
+- Use dependency injection at module/application boundaries.
+- Keep prompts versioned as files or named constants with tests around expected schemas.
+- All public functions and domain models should have useful type annotations.
+- Add comments for **why**, not obvious **what**.
+- Do not suppress exceptions broadly. Convert expected failures to typed domain/application errors.
+- Never print API keys, access tokens, receipt contents, or full sensitive payloads in logs.
+
+## Testing Expectations
+For each feature, add tests before considering it complete.
+Minimum categories:
+- Unit tests for deterministic domain/policy logic.
+- Schema validation tests for LLM outputs.
+- Mocked provider tests for AI orchestration.
+- Integration tests for database repositories/API routes.
+- Idempotency tests for write operations.
+- Authorization tests for sensitive endpoints.
+- Adversarial tests for prompt injection in receipt text and policy documents.
+
+No test should require a paid external LLM call by default. Real-model evaluation belongs in an opt-in evaluation suite.
+
+## Working With Claude Code
+When starting a task:
+1. Read `CLAUDE.md` and the relevant files in `docs/`.
+2. Summarize the requested change and identify affected components.
+3. Prefer the smallest coherent implementation.
+4. State assumptions when requirements are ambiguous; do not silently invent major product behavior.
+5. Implement code and tests together.
+6. Run formatting/linting/tests relevant to changed code.
+7. Report exactly what changed, tests run, and remaining risks/TODOs.
+
+Before changing architecture, data model, security model, or public API:
+- Read the corresponding document in `docs/`.
+- Update the documentation in the same change.
+- Add a short ADR-style note to `docs/DECISIONS.md` when the decision is significant.
+
+## Commands
+Keep this section current. All commands below were verified on 2026-10-10 (Windows, Python 3.12). Activate the venv for your shell:
+
+```bash
+# setup
+py -3.12 -m venv .venv
+.venv\Scripts\Activate.ps1       # PowerShell
+source .venv/Scripts/activate    # Git Bash
+# source .venv/bin/activate      # macOS/Linux
+pip install -e ".[dev]"
+cp .env.example .env             # local dev config; .env is gitignored
+
+# local stack (Postgres 16 on localhost:55432; creates `expense` and `expense_test` DBs)
+docker compose up -d --wait
+
+# database
+alembic upgrade head
+alembic revision --autogenerate -m "add receipts"   # new migration
+
+# run API (factory form: importing app.main must not read env or open resources)
+uvicorn --factory app.main:create_app --reload
+
+# tests
+pytest                                              # Postgres tests auto-skip if DB is down
+REQUIRE_POSTGRES=1 pytest                           # fail instead of skip (CI sets this)
+pytest -m "not postgres"                            # no-database subset
+pytest tests/unit                                   # one layer
+pytest tests/integration/test_health.py::test_health_returns_ok_without_database   # single test
+pytest -k request_id                                # by keyword
+
+# lint / format / types (CI runs all of these)
+ruff check .
+ruff format --check .                               # also checks Python snippets in docs/*.md
+mypy app tests migrations
+```
+
+Test database rules (`tests/conftest.py`):
+- Tests that need Postgres take the `postgres_url` fixture and carry `@pytest.mark.postgres`.
+- The fixture reads only `TEST_DATABASE_URL` (default `expense_test` on 55432) and never `DATABASE_URL`, because the migration test downgrades to base. It refuses any database whose name doesn't end in `_test`.
+
+Do not claim a new command works until its configuration exists and it has been run.
+
+## Definition of Done
+A feature is done when:
+- Acceptance criteria are implemented.
+- Relevant tests pass.
+- Failure cases are handled.
+- Authorization/privacy implications are addressed.
+- Audit events exist for consequential state changes.
+- API/schema/docs are updated if changed.
+- No secrets or sensitive test data are committed.
+
+## Documentation
+These are deliberately not auto-imported, to keep session context small. Read the ones relevant to the task:
+- `docs/REQUIREMENTS.md` — functional/non-functional requirements (FR-xxx, NFR-xxx).
+- `docs/ARCHITECTURE.md` — components, processing flows, state machine, failure strategy.
+- `docs/DESIGN.md` — pipeline steps, decision pseudo-logic, prompt rules, error taxonomy.
+- `docs/DATA_MODEL.md` — entities, fields, indexes, uniqueness constraints.
+- `docs/API_SPEC.md` — REST contract and error shape.
+- `docs/SECURITY.md` — threat model, roles, logging rules.
+- `docs/TESTING_EVALUATION.md` — test pyramid, AI eval metrics, CI gates.
+- `docs/ROADMAP.md` — phases and exit criteria.
+- `docs/DECISIONS.md` — ADR log (append-only).

@@ -1,0 +1,15 @@
+# Normalise text to LF in the repo and working tree on every OS, so ruff, Docker
+# (init.sql, shell healthchecks) and CI on Linux see identical bytes.
+* text=auto eol=lf
+
+# Windows-only scripts need CRLF to run correctly.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Receipt fixtures and other binaries must never be line-ending converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.heic binary
+*.pdf binary

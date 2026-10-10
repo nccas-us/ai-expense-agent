@@ -1,0 +1,145 @@
+# Roadmap
+
+## Phase 0 — Repository and Architecture Baseline
+**Status:** Complete (2026-10-10).
+
+Goal: runnable project skeleton with no AI dependency required for basic tests.
+
+Deliverables:
+- Python project + `pyproject.toml`.
+- FastAPI app.
+- `/health` endpoint.
+- Settings/config structure.
+- PostgreSQL Docker Compose.
+- SQLAlchemy + Alembic.
+- Test framework.
+- CI baseline.
+- `.env.example` and `.gitignore`.
+
+Exit criteria:
+- App starts locally.
+- Tests pass.
+- Database migration runs.
+
+## Phase 1 — Receipt Intake and Canonical Data
+Goal: reliably ingest and store receipts.
+
+Deliverables:
+- Receipt upload endpoint.
+- File validation.
+- Object storage abstraction + local implementation.
+- SHA-256 hashing.
+- Receipt DB model/repository.
+- Processing job model.
+- Audit events for upload.
+
+Exit criteria:
+- Upload retry is idempotent.
+- Duplicate hash is detectable.
+- Tests cover invalid file and authorization cases.
+
+## Phase 2 — AI Extraction
+Goal: turn receipt into validated structured fields.
+
+Deliverables:
+- AI provider interface.
+- Anthropic provider implementation.
+- Receipt extraction schema.
+- Extraction prompt/versioning.
+- Mock provider for tests.
+- Low-confidence/missing-field handling.
+- Evaluation fixtures.
+
+Exit criteria:
+- Model output never enters domain without schema validation.
+- Evaluation baseline recorded.
+
+## Phase 3 — Expense Draft + Categorization
+Goal: produce an employee-reviewable expense draft.
+
+Deliverables:
+- Expense categories.
+- Draft lifecycle.
+- Deterministic merchant mapping.
+- AI category recommendation fallback.
+- Employee corrections.
+- Re-evaluation when material fields change.
+
+## Phase 4 — Duplicate and Policy Engine
+Goal: detect risky/invalid claims deterministically.
+
+Deliverables:
+- Duplicate candidate service.
+- Versioned policy sets/rules.
+- Initial rule types.
+- Policy evaluation evidence.
+- Decision service (`AUTO_PROCESS`, `REVIEW`, `REJECT_RECOMMENDATION`).
+
+Exit criteria:
+- Boundary tests cover configured thresholds.
+- Confirmed policy failures cannot be overridden by the LLM.
+
+## Phase 5 — Claims and Human Approval
+Goal: complete controlled expense workflow.
+
+Deliverables:
+- Claim creation/submission.
+- Approval routing.
+- Approver inbox endpoints.
+- Approve/reject/request-info actions.
+- Immutable action/audit history.
+- Notification interface + mock/log adapter.
+
+## Phase 6 — ERP/Accounting Integration
+Goal: export approved claims without coupling the domain to a vendor.
+
+Deliverables:
+- Canonical export adapter interface.
+- Mock adapter.
+- Retryable export job.
+- Idempotency and external references.
+- Select and implement first real adapter.
+
+Candidate first adapters:
+- ERPNext/Frappe.
+- QuickBooks Online.
+
+## Phase 7 — Web UI
+Goal: usable employee/approver experience.
+
+Deliverables:
+- Login integration.
+- Receipt upload.
+- Draft correction.
+- Status tracking.
+- Approver inbox/review evidence.
+- Admin policy editor (basic).
+
+## Phase 8 — Pilot Hardening
+Goal: limited real-user pilot.
+
+Deliverables:
+- OIDC production auth.
+- Object-storage production adapter.
+- Malware scanning.
+- Monitoring dashboards/alerts.
+- Backup/restore runbook.
+- Privacy/security review.
+- Evaluation and human-override dashboards.
+- Rate limits and operational limits.
+
+## Phase 9 — Advanced Agent Features
+Only after pilot evidence:
+- Corporate card transaction matching.
+- Conversational expense assistant.
+- Natural-language policy authoring with validation/approval.
+- More ERP/accounting adapters.
+- Optional LangGraph/checkpointing for long-running/resumable workflows.
+- Optional multi-tenant SaaS isolation hardening.
+
+## Recommended First 5 Claude Code Tasks
+1. `Bootstrap Phase 0 exactly as described in docs/ROADMAP.md.`
+2. `Implement Receipt model, local object storage adapter, and POST /api/v1/receipts with tests.`
+3. `Add durable ProcessingJob and receipt SHA-256 duplicate detection with idempotency tests.`
+4. `Create AIProvider and ReceiptExtractor abstractions plus a deterministic mock provider; no live Claude calls yet.`
+5. `Implement Anthropic receipt extraction behind the interface with Pydantic validation and an opt-in real-model evaluation script.`

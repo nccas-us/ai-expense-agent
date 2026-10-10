@@ -1,0 +1,139 @@
+# Security and Privacy
+
+## 1. Security Objectives
+Protect:
+- Employee identity and organizational data.
+- Receipt/invoice contents.
+- Payment-related hints.
+- Financial claim data.
+- Approval authority.
+- ERP/accounting credentials.
+- LLM/API credentials.
+
+## 2. Threat Model Highlights
+### Unauthorized Data Access
+Risk: employee reads another employee's expenses.
+Controls:
+- Server-derived tenant/user identity.
+- Repository/service authorization checks.
+- Object-storage access through controlled endpoints or short-lived scoped URLs.
+- Authorization tests for every resource type.
+
+### Privilege Escalation
+Risk: employee calls approval endpoint or manipulates approver ID.
+Controls:
+- Role + relationship checks server-side.
+- Never trust role/organization/approver authority from client payload.
+- Audit denied/suspicious attempts at appropriate rate.
+
+### Prompt Injection Through Receipts
+Risk: text in uploaded receipt tries to instruct the model.
+Controls:
+- Treat document content as untrusted data.
+- Narrow task-specific prompts.
+- Structured output schemas.
+- No arbitrary tool access during extraction.
+- Deterministic policy and authorization after model output.
+
+### Malicious File Upload
+Controls:
+- MIME/magic-byte checks.
+- File size/page limits.
+- Randomized object keys.
+- Malware-scanning integration point.
+- Never execute uploaded files.
+
+### Duplicate/Replay Submission
+Controls:
+- Receipt hashing.
+- Idempotency keys.
+- State-transition enforcement.
+- Webhook replay protection.
+
+### Secret Leakage
+Controls:
+- `.env` ignored.
+- Secret manager in production.
+- Log redaction.
+- Never place credentials in prompts.
+- Rotate leaked credentials immediately.
+
+### Over-Autonomous Financial Action
+Controls:
+- LLM cannot directly trigger payment.
+- Approval limits are deterministic/configured.
+- Tool scopes are narrow.
+- Consequential writes generate audit events.
+
+## 3. Authentication
+MVP may use a development authentication stub behind a clear interface.
+
+Production must use a real identity provider (OIDC/OAuth2 recommended).
+
+Do not implement home-grown password storage unless explicitly required and reviewed.
+
+## 4. Authorization
+Initial roles:
+- `EMPLOYEE`
+- `APPROVER`
+- `FINANCE`
+- `ADMIN`
+- `AUDITOR`
+
+Authorization includes both role and resource relationship.
+
+Examples:
+- Employee: own claims only.
+- Approver: assigned approval requests and associated evidence.
+- Finance: organization claims according to policy.
+- Auditor: read-only scoped access.
+- Admin: configuration, not automatically unrestricted secret access.
+
+## 5. Data Protection
+- TLS 1.2+ in production, preferably current platform defaults.
+- Encryption at rest via database/object-storage platform.
+- Backups encrypted and access controlled.
+- Card/payment hints masked; do not store full PAN unless a separately reviewed PCI-compliant requirement is introduced.
+
+## 6. LLM Data Handling
+Before production:
+- Document which fields/artifacts are sent to each provider.
+- Configure provider data-retention/privacy settings appropriate to customer requirements.
+- Minimize unrelated employee/company context.
+- Avoid sending secrets and authentication tokens.
+- Store sanitized structured outputs and metadata needed for audit, not hidden reasoning.
+
+## 7. Logging
+Allowed:
+- IDs.
+- Status codes.
+- Timing.
+- Error codes.
+- Sanitized rule/model metadata.
+
+Avoid:
+- Raw receipt text/images.
+- Full business-purpose comments when unnecessary.
+- Full provider prompts/responses in standard application logs.
+- Tokens/passwords/API keys.
+
+## 8. Audit Integrity
+- Audit events are application-append-only.
+- Normal users cannot update/delete audit events.
+- Consider cryptographic chaining/WORM storage only if compliance requirements demand it.
+
+## 9. Dependency/Supply Chain
+- Pin/lock dependencies.
+- Use automated dependency vulnerability scanning in CI.
+- Container image scanning before production.
+- Review licenses for included open-source components and copied code.
+
+## 10. Security Gates Before Production
+- Authentication integrated.
+- Authorization test suite passes.
+- Threat model reviewed.
+- File scanning implemented or accepted with documented risk.
+- Secret management configured.
+- Backup/restore tested.
+- LLM provider privacy/configuration reviewed.
+- No real financial payment capability without a separate security review.

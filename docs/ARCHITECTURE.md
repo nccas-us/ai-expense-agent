@@ -1,0 +1,234 @@
+# Architecture
+
+## 1. Architectural Style
+Use a **modular monolith for the MVP** with explicit domain/application boundaries and adapter interfaces. This gives transactional simplicity and fast iteration while preserving a path to split services only when operational needs justify it.
+
+Do not start with microservices.
+
+## 2. System Context
+
+```text
++-----------+       +-----------------------+
+| Employee  |------>|                       |
++-----------+       |                       |
+                    |   AI Expense Agent    |-----> LLM Provider (Claude)
++-----------+       |      Application      |
+| Approver  |------>|                       |-----> Object Storage
++-----------+       |                       |
+                    |                       |-----> PostgreSQL
++-----------+       |                       |
+| Finance   |------>|                       |-----> ERP/Accounting
++-----------+       +-----------------------+
+                              |
+                              +-------------------> Email/Notifications
+```
+
+## 3. Logical Components
+
+### API Layer
+Responsibilities:
+- HTTP contract.
+- Authentication dependency.
+- Request validation.
+- Response mapping.
+- Idempotency header handling.
+
+Must not contain core business rules.
+
+### Expense Domain
+Responsibilities:
+- Expense claim states and transitions.
+- Money/category/business-purpose concepts.
+- Validation invariants.
+
+### Policy Domain
+Responsibilities:
+- Versioned deterministic expense rules.
+- Rule evaluation result model.
+- Policy configuration validation.
+
+### Approval Domain
+Responsibilities:
+- Approval routing.
+- Approver authorization.
+- Approval/rejection/request-info transitions.
+
+### AI Orchestrator
+Responsibilities:
+- Coordinate AI extraction/classification/tool calls.
+- Validate structured model output.
+- Track prompt/model versions.
+- Apply bounded retries/fallback behavior.
+- Never bypass application service authorization or deterministic policy checks.
+
+### Application Services
+Use-case orchestration such as:
+- Process uploaded receipt.
+- Submit claim.
+- Review claim.
+- Export approved claim.
+
+### Repositories / Persistence
+- PostgreSQL persistence.
+- Transaction boundaries.
+- Query implementations.
+
+### Integrations
+Ports/adapters for:
+- LLM provider.
+- Object storage.
+- ERP/accounting system.
+- Notifications.
+- Optional OCR provider.
+
+### Audit Service
+Append-only logical event history for consequential activity.
+
+## 4. Request/Processing Flow
+
+### Upload and Process
+```text
+POST /receipts
+  -> validate file
+  -> store object
+  -> calculate hash
+  -> create Receipt record
+  -> enqueue/start processing
+
+Processor
+  -> extraction provider
+  -> schema validation
+  -> normalization
+  -> create ExpenseDraft
+  -> duplicate service
+  -> category service
+  -> policy service
+  -> decision service
+  -> persist evidence + audit events
+  -> return READY / NEEDS_INFO / REVIEW state
+```
+
+### Approval
+```text
+Employee submits claim
+  -> validate required fields
+  -> recompute policy/decision if inputs changed
+  -> determine approver(s)
+  -> transition to PENDING_APPROVAL
+  -> notify approver
+
+Approver action
+  -> verify actor authority
+  -> approve/reject/request info
+  -> append audit event
+  -> if approved, mark export pending
+```
+
+### ERP Export
+```text
+APPROVED claim
+  -> integration adapter
+  -> map canonical claim -> target payload
+  -> send with idempotency/external reference
+  -> store external ID + sanitized response metadata
+  -> EXPORTED or EXPORT_FAILED
+```
+
+## 5. AI Boundary
+All provider-specific implementation lives behind interfaces.
+
+```python
+class ReceiptExtractor(Protocol):
+    async def extract(self, artifact: ReceiptArtifact) -> ReceiptExtraction: ...
+
+
+class ExpenseClassifier(Protocol):
+    async def classify(self, context: ExpenseContext) -> CategoryRecommendation: ...
+```
+
+Application/domain code must not import Anthropic SDK types.
+
+## 6. State Machine
+
+```text
+DRAFT
+  |\
+  | +--> NEEDS_INFO --> DRAFT/READY
+  v
+READY
+  |
+  v
+PENDING_APPROVAL
+  |       \
+  |        -> REJECTED
+  v
+APPROVED
+  |
+  v
+EXPORT_PENDING
+  |       \
+  |        -> EXPORT_FAILED --retry--> EXPORT_PENDING
+  v
+EXPORTED
+```
+
+Transitions must occur through service methods that enforce authorization and invariants.
+
+## 7. Data Storage
+### PostgreSQL
+Canonical business records, policies, approvals, audit events, processing metadata.
+
+### Object Storage
+Original receipts and optional derived thumbnails. Database stores immutable object key, content type, size, and hash.
+
+### Cache/Redis
+Not required for initial MVP. Add only if needed for background queue, distributed locks, rate limiting, or caching.
+
+## 8. Async Processing
+Receipt extraction can be asynchronous. Start with one of:
+- FastAPI background task for local prototype only.
+- A simple durable job table + worker for MVP production readiness.
+
+Prefer a durable database-backed job record before introducing a separate message broker.
+
+## 9. Multi-Tenancy
+For an initial single-company/internal deployment, `organization_id` should still exist on business entities so migration to multi-tenant SaaS is possible.
+
+Rules:
+- Every repository query is organization-scoped.
+- Never trust organization ID supplied by client without deriving/verifying it from authenticated context.
+- Object storage keys are organization-scoped.
+
+## 10. Deployment View
+MVP production shape:
+
+```text
+Internet / Corporate Network
+        |
+   HTTPS / WAF
+        |
++-------------------+
+| FastAPI App       |----> Claude API
+| + Worker process  |----> S3-compatible storage
++---------+---------+
+          |
+     PostgreSQL
+          |
+   Backup / PITR
+```
+
+The API and worker can initially be the same codebase deployed as separate process commands.
+
+## 11. Failure Strategy
+- LLM unavailable: processing enters retry/error state; original receipt remains safe.
+- Invalid LLM output: schema rejection + bounded retry, then human review.
+- ERP unavailable: claim remains approved; export retries separately.
+- Duplicate uncertainty: route to review, never automatically discard.
+- Policy service error: fail closed into review, not auto-process.
+
+## 12. Evolution Triggers
+Consider separate services only when justified by evidence:
+- Receipt processing needs independent scaling.
+- ERP integrations require isolation due to reliability/vendor constraints.
+- Audit/compliance storage requires separate retention/security boundary.
+- Multiple teams need independent release ownership.
