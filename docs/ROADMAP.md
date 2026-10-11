@@ -22,6 +22,8 @@ Exit criteria:
 - Database migration runs.
 
 ## Phase 1 — Receipt Intake and Canonical Data
+**Status:** Complete (2026-10-11). See ADR-007 and ADR-008.
+
 Goal: reliably ingest and store receipts.
 
 Deliverables:

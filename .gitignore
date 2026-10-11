@@ -28,3 +28,6 @@ storage/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Scratch files for manual testing (may hold real receipts; never commit)
+tests/temp/

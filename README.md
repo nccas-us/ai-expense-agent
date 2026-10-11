@@ -91,6 +91,10 @@ docker compose up -d --wait        # Postgres on localhost:55432
 alembic upgrade head
 uvicorn --factory app.main:create_app --reload
 curl localhost:8000/api/v1/ready   # {"status":"ready","checks":{"database":"ok"}}
+
+# upload a receipt as the sample dev employee from .env.example
+curl -H "Authorization: Bearer dev-employee-token" -H "Idempotency-Key: demo-1" \
+     -F "file=@path/to/receipt.pdf" localhost:8000/api/v1/receipts
 pytest
 ```
 

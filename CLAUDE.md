@@ -3,16 +3,22 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Current Repository State
-**Phase 0 is complete (2026-10-10). Next: Phase 1, receipt intake.** What exists today:
-- `app/main.py`: the `create_app(settings)` factory. Settings, DB engine and session factory live on `app.state` (no module globals); dependencies in `app/api/dependencies.py` read from there.
-- `GET /api/v1/health` (liveness, no dependencies) and `GET /api/v1/ready` (503 when the DB is unreachable). An `X-Request-ID` middleware echoes safe client IDs and replaces unsafe ones.
-- `app/persistence/db.py`: `Base` with a constraint naming convention, plus engine/session factories. Sync SQLAlchemy 2 + psycopg 3 (ADR-006).
-- Alembic in `migrations/` with an empty baseline revision `0001`. `env.py` reads `DATABASE_URL` from `Settings`, never from `alembic.ini`. Import new model modules in `migrations/env.py` so autogenerate sees them.
-- No domain, AI, or receipt code yet. The other directories in "Repository Structure" are targets; create them when the phase that needs them starts.
+**Phases 0–1 are complete (2026-10-11). Next: Phase 2, AI extraction.** What exists today:
+- `app/main.py`: the `create_app(settings)` factory. Settings, DB engine, session factory, storage and authenticator live on `app.state` (no module globals); dependencies in `app/api/dependencies.py` read from there.
+- Endpoints: `/health`, `/ready`, `POST /receipts`, `GET /receipts/{id}`, `GET /processing-jobs/{id}`, all under `/api/v1`. `docs/API_SPEC.md` marks what's implemented and lists the error codes.
+- How a request flows: route (`app/api/routes/`) -> service (`app/services/receipts.py`, which owns the transaction and commits) -> repositories (`app/persistence/repositories/`, every query takes `organization_id`). Routes contain no business logic.
+- Errors: raise a `DomainError` subclass from `app/domain/errors.py` (stable `code`); `app/api/errors.py` maps it to an HTTP status and the API_SPEC §2 envelope. A new error type needs an entry in `_STATUS_BY_ERROR`, or it returns 500.
+- Auth: `get_principal` -> `Principal` (user, org, roles), always derived from the bearer token. Development-only `DevTokenAuthenticator` (ADR-007). Access rules live in `app/security/authorization.py`; unauthorized reads return `NotFound`, never 403.
+- Audit: write an `AuditEvent` in the **same transaction** as the state change. The table is append-only, enforced by a DB trigger, so tests that need a clean slate use `TRUNCATE`.
+- Storage: `ObjectStorage` protocol (write-once) with `LocalFileStorage` under `var/storage/` (gitignored). The upload flow writes the artifact first, then commits the DB rows, and deletes the artifact if the commit fails (ADR-008).
+- Alembic head is `0002`. `migrations/env.py` imports `app.persistence.models`, so new models must be re-exported from `app/persistence/models/__init__.py`. Keep identifiers ≤ 63 characters (Postgres limit). Autogenerate can't produce triggers or functions; add them by hand.
+- Not yet built: AI extraction, the worker, users/organizations tables (IDs aren't FKs yet), malware scanning, and the expense, policy and approval domains.
 
 Local gotchas:
 - Docker Postgres is on host port **55432** because this machine already runs local Postgres servers on 5432 and 5433.
 - AVG antivirus intercepts HTTPS. The venv's upgraded pip (≥ 24.2) uses the Windows trust store; a fresh venv's bundled pip needs `--use-feature=truststore` for its first `pip install --upgrade pip`.
+- On Windows, killing a `uvicorn --reload` parent process leaves its worker running on the port and serving **stale code**. If responses don't match the code (for example a bare `{"detail":"Not Found"}` instead of the error envelope), find leftover `spawn_main` python processes and stop them.
+- `.env` is read only at startup; `--reload` watches `.py` files only. Restart the server after editing `.env`.
 
 ## Project Mission
 Build a production-oriented **AI Expense Agent** that helps employees submit expenses and helps managers/finance teams review them safely and efficiently.
@@ -260,7 +266,8 @@ mypy app tests migrations
 ```
 
 Test database rules (`tests/conftest.py`):
-- Tests that need Postgres take the `postgres_url` fixture and carry `@pytest.mark.postgres`.
+- Tests that need Postgres carry `@pytest.mark.postgres` and use `api_client` (full app with the `DEV_AUTH_TOKENS` identities) or `db_engine`. Both run on a migrated database truncated before each test, with storage in `tmp_path`.
+- Test identities (`EMPLOYEE_A`, `FINANCE_A`, `EMPLOYEE_B`, …) cover two organizations. Use `.headers` for API calls and `.principal` for service calls. Synthetic receipt bytes come from `tests/fixtures/receipt_files.py`; never commit real receipts.
 - The fixture reads only `TEST_DATABASE_URL` (default `expense_test` on 55432) and never `DATABASE_URL`, because the migration test downgrades to base. It refuses any database whose name doesn't end in `_test`.
 
 Do not claim a new command works until its configuration exists and it has been run.

@@ -3,10 +3,9 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy import engine_from_config, pool
 
+import app.persistence.models  # noqa: F401  (registers tables on Base.metadata for autogenerate)
 from app.config import Settings
 from app.persistence.db import Base
-
-# Import model modules here as they are added so autogenerate can see their tables.
 
 config = context.config
 

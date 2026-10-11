@@ -1,20 +1,13 @@
-from pathlib import Path
-
 import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from app.persistence.db import create_db_engine
+from tests.conftest import PROJECT_ROOT, alembic_config
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _alembic_config(database_url: str) -> Config:
-    config = Config(str(PROJECT_ROOT / "alembic.ini"))
-    config.attributes["database_url"] = database_url
-    return config
+PHASE_1_TABLES = {"receipts", "processing_jobs", "audit_events"}
 
 
 def test_migration_history_has_single_head() -> None:
@@ -23,20 +16,27 @@ def test_migration_history_has_single_head() -> None:
 
 
 @pytest.mark.postgres
-def test_upgrade_head_then_downgrade_base(postgres_url: str) -> None:
-    config = _alembic_config(postgres_url)
+def test_upgrade_head_then_downgrade_base(migrated_postgres_url: str) -> None:
+    config = alembic_config(migrated_postgres_url)
     head = ScriptDirectory.from_config(config).get_current_head()
-
-    command.upgrade(config, "head")
-    engine = create_db_engine(postgres_url)
+    engine = create_db_engine(migrated_postgres_url)
     try:
+        command.upgrade(config, "head")
         with engine.connect() as connection:
             version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert version == head
+        assert set(inspect(engine).get_table_names()) >= PHASE_1_TABLES
 
         command.downgrade(config, "base")
         with engine.connect() as connection:
             remaining = connection.execute(text("SELECT count(*) FROM alembic_version")).scalar()
+            functions = connection.execute(
+                text("SELECT count(*) FROM pg_proc WHERE proname = 'audit_events_reject_mutation'")
+            ).scalar()
         assert remaining == 0
+        assert PHASE_1_TABLES.isdisjoint(inspect(engine).get_table_names())
+        assert functions == 0
     finally:
+        # Other tests share this database through the session-scoped migrated fixture.
+        command.upgrade(config, "head")
         engine.dispose()

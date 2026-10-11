@@ -1,0 +1,125 @@
+import uuid
+from datetime import datetime
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, File, Header, Request, UploadFile, status
+from pydantic import BaseModel
+
+from app.api.dependencies import (
+    get_principal,
+    get_receipt_intake_service,
+    get_receipt_query_service,
+)
+from app.domain.processing.jobs import JobStatus, JobType
+from app.domain.receipts.file_types import ReceiptFileType
+from app.domain.receipts.statuses import UploadStatus
+from app.security.principal import Principal
+from app.services.receipts import (
+    ProcessingJobView,
+    ReceiptIntakeService,
+    ReceiptQueryService,
+)
+
+router = APIRouter(tags=["receipts"])
+
+# Same charset as X-Request-ID: keys are stored and may appear in audit/log tooling.
+IDEMPOTENCY_KEY_PATTERN = r"^[A-Za-z0-9._:-]{1,128}$"
+
+
+class ReceiptUploadResponse(BaseModel):
+    receipt_id: uuid.UUID
+    processing_job_id: uuid.UUID
+    status: JobStatus
+    exact_duplicate_detected: bool
+
+
+class ProcessingJobResponse(BaseModel):
+    job_id: uuid.UUID
+    job_type: JobType
+    status: JobStatus
+    attempt_count: int
+    last_error_code: str | None
+
+    @classmethod
+    def from_view(cls, view: ProcessingJobView) -> "ProcessingJobResponse":
+        return cls(
+            job_id=view.job_id,
+            job_type=view.job_type,
+            status=view.status,
+            attempt_count=view.attempt_count,
+            last_error_code=view.last_error_code,
+        )
+
+
+class ReceiptResponse(BaseModel):
+    receipt_id: uuid.UUID
+    owner_user_id: uuid.UUID
+    content_type: ReceiptFileType
+    size_bytes: int
+    sha256: str
+    upload_status: UploadStatus
+    created_at: datetime
+    processing: ProcessingJobResponse
+
+
+@router.post(
+    "/receipts",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Upload a receipt (JPEG, PNG, or PDF)",
+)
+def upload_receipt(
+    request: Request,
+    file: Annotated[UploadFile, File(description="Receipt image or PDF.")],
+    principal: Annotated[Principal, Depends(get_principal)],
+    service: Annotated[ReceiptIntakeService, Depends(get_receipt_intake_service)],
+    idempotency_key: Annotated[
+        str | None,
+        Header(
+            alias="Idempotency-Key",
+            pattern=IDEMPOTENCY_KEY_PATTERN,
+            description="Retries with the same key and file return the original result.",
+        ),
+    ] = None,
+) -> ReceiptUploadResponse:
+    result = service.upload(
+        principal,
+        file.file,
+        declared_content_type=file.content_type,
+        filename=file.filename,
+        idempotency_key=idempotency_key,
+        request_id=getattr(request.state, "request_id", None),
+    )
+    return ReceiptUploadResponse(
+        receipt_id=result.receipt_id,
+        processing_job_id=result.processing_job_id,
+        status=result.processing_status,
+        exact_duplicate_detected=result.exact_duplicate_detected,
+    )
+
+
+@router.get("/receipts/{receipt_id}")
+def get_receipt(
+    receipt_id: uuid.UUID,
+    principal: Annotated[Principal, Depends(get_principal)],
+    service: Annotated[ReceiptQueryService, Depends(get_receipt_query_service)],
+) -> ReceiptResponse:
+    view = service.get_receipt(principal, receipt_id)
+    return ReceiptResponse(
+        receipt_id=view.receipt_id,
+        owner_user_id=view.owner_user_id,
+        content_type=view.content_type,
+        size_bytes=view.size_bytes,
+        sha256=view.sha256,
+        upload_status=view.upload_status,
+        created_at=view.created_at,
+        processing=ProcessingJobResponse.from_view(view.processing),
+    )
+
+
+@router.get("/processing-jobs/{job_id}")
+def get_processing_job(
+    job_id: uuid.UUID,
+    principal: Annotated[Principal, Depends(get_principal)],
+    service: Annotated[ReceiptQueryService, Depends(get_receipt_query_service)],
+) -> ProcessingJobResponse:
+    return ProcessingJobResponse.from_view(service.get_processing_job(principal, job_id))

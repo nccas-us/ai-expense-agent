@@ -2,9 +2,11 @@
 
 Base path: `/api/v1`
 
-This is a design contract, not yet generated code. FastAPI OpenAPI becomes the executable specification once implemented.
+This is a design contract. Implemented endpoints are marked **(implemented)**; for those, FastAPI's OpenAPI (`/openapi.json`, `/docs`) is the executable specification. Unmarked endpoints are still design only.
 
 ## 1. Conventions
+- Authentication: `Authorization: Bearer <token>` on every endpoint except health. Missing, malformed or unknown tokens all return `401 AUTHENTICATION_REQUIRED` with `WWW-Authenticate: Bearer`. Until OIDC lands, tokens come from the development stub (ADR-007).
+- Resources the caller may not access return `404 NOT_FOUND`, identical to a missing resource, so IDs can't be probed. `403 FORBIDDEN` is used only when the caller's role can never perform the action, such as a non-employee uploading.
 - JSON uses `snake_case` initially for direct Python model consistency.
 - Dates use ISO-8601.
 - Money is transmitted as a decimal string plus currency.
@@ -24,28 +26,66 @@ This is a design contract, not yet generated code. FastAPI OpenAPI becomes the e
 }
 ```
 
-## 3. Health
-### GET `/health`
-Returns process health.
+`request_id` matches the `X-Request-ID` response header. Validation errors (`422 VALIDATION_ERROR`) list `details.errors[]` as `{loc, msg, type}` and never echo submitted values.
 
-### GET `/ready`
-Returns dependency readiness appropriate for deployment checks.
+Error codes in use:
+
+| HTTP | Code | When |
+|---|---|---|
+| 401 | `AUTHENTICATION_REQUIRED` | Missing, malformed or unknown bearer token |
+| 403 | `FORBIDDEN` | Role can never perform the action |
+| 404 | `NOT_FOUND` | Missing **or** not authorized |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | Same `Idempotency-Key`, different request body |
+| 413 | `RECEIPT_TOO_LARGE` | Upload over `MAX_UPLOAD_BYTES` (`details.max_bytes`) |
+| 415 | `UNSUPPORTED_RECEIPT_TYPE` | Not JPEG/PNG/PDF by magic bytes, or declared type/extension contradicts contents |
+| 422 | `EMPTY_RECEIPT` | Zero-byte upload |
+| 422 | `VALIDATION_ERROR` | Malformed request (missing field, bad UUID, bad header) |
+| 503 | `STORAGE_UNAVAILABLE` | Object storage write failed; nothing was persisted |
+
+## 3. Health
+### GET `/health` (implemented)
+Process liveness. Never touches dependencies. `200 {"status": "ok"}`.
+
+### GET `/ready` (implemented)
+`200 {"status": "ready", "checks": {"database": "ok"}}`, or `503` with `"not_ready"` and the failing check marked `"error"`. Bounded by `DATABASE_CONNECT_TIMEOUT_SECONDS`.
 
 ## 4. Receipts
-### POST `/receipts`
-Multipart upload.
+### POST `/receipts` (implemented)
+Multipart upload with one field, `file`. Requires the `EMPLOYEE` role; the owner and organization come from the token, never the request.
+
+Validation: magic bytes must identify JPEG, PNG or PDF. A specific declared `Content-Type` and the filename extension, if present, must agree with the contents. `application/octet-stream` or a missing type is accepted. Size limit: `MAX_UPLOAD_BYTES` (default 10 MiB).
+
+Optional header `Idempotency-Key` (1–128 chars of `A-Z a-z 0-9 . _ : -`), scoped per user:
+- Same key, same file bytes: returns the original `202` body; nothing new is written.
+- Same key, different file: `409 IDEMPOTENCY_KEY_REUSED`.
+- No key: every upload creates a new receipt.
 
 Response `202 Accepted`:
 ```json
 {
   "receipt_id": "uuid",
   "processing_job_id": "uuid",
-  "status": "PENDING"
+  "status": "PENDING",
+  "exact_duplicate_detected": false
 }
 ```
 
-### GET `/receipts/{receipt_id}`
-Returns receipt metadata and authorized processing status.
+`status` is the extraction job status. `exact_duplicate_detected` is `true` when an earlier receipt in the same organization has an identical SHA-256, whoever uploaded it. The upload is still accepted: duplicates are flagged for review, never discarded (ARCHITECTURE §11). The matching receipt IDs are recorded in the `RECEIPT_UPLOADED` audit event, not returned, because they may belong to another employee.
+
+### GET `/receipts/{receipt_id}` (implemented)
+Visible to the owner, and to `FINANCE`, `ADMIN` and `AUDITOR` in the same organization.
+```json
+{
+  "receipt_id": "uuid",
+  "owner_user_id": "uuid",
+  "content_type": "application/pdf",
+  "size_bytes": 48213,
+  "sha256": "hex",
+  "upload_status": "STORED",
+  "created_at": "2026-10-11T06:13:18.708150Z",
+  "processing": {"job_id": "uuid", "job_type": "RECEIPT_EXTRACTION", "status": "PENDING", "attempt_count": 0, "last_error_code": null}
+}
+```
 
 ### GET `/receipts/{receipt_id}/extraction`
 Returns latest structured extraction and confidence, excluding raw sensitive provider payload.
@@ -54,10 +94,12 @@ Returns latest structured extraction and confidence, excluding raw sensitive pro
 ### POST `/receipts/{receipt_id}/process`
 Explicitly start/retry processing when allowed.
 
-### GET `/processing-jobs/{job_id}`
+### GET `/processing-jobs/{job_id}` (implemented)
+Visible to whoever can see the job's receipt.
 ```json
 {
   "job_id": "uuid",
+  "job_type": "RECEIPT_EXTRACTION",
   "status": "RUNNING",
   "attempt_count": 1,
   "last_error_code": null

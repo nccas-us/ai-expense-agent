@@ -1,19 +1,85 @@
 import os
+import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import Engine, text
 from sqlalchemy.engine import make_url
 
 from app.config import Settings
 from app.main import create_app
 from app.persistence.db import create_db_engine, database_is_reachable
+from app.security.authentication import DevIdentity
+from app.security.principal import Principal, Role
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 # Port 1 refuses connections immediately, giving a fast, deterministic "database down" case.
 UNREACHABLE_DATABASE_URL = "postgresql+psycopg://nobody:nobody@127.0.0.1:1/none"
 
 # Matches the expense_test database created by docker/postgres/init.sql.
 DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://expense:expense@localhost:55432/expense_test"
+
+ORG_A = uuid.UUID("0a000000-0000-4000-8000-000000000000")
+ORG_B = uuid.UUID("0b000000-0000-4000-8000-000000000000")
+
+
+@dataclass(frozen=True)
+class TestIdentity:
+    __test__ = False  # not a pytest test class
+
+    token: str
+    identity: DevIdentity
+
+    @property
+    def headers(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {self.token}"}
+
+    @property
+    def principal(self) -> Principal:
+        return Principal(
+            user_id=self.identity.user_id,
+            organization_id=self.identity.organization_id,
+            roles=self.identity.roles,
+        )
+
+
+def _identity(name: str, org: uuid.UUID, *roles: Role) -> TestIdentity:
+    return TestIdentity(
+        token=f"test-token-{name}",
+        identity=DevIdentity(user_id=uuid.uuid4(), organization_id=org, roles=frozenset(roles)),
+    )
+
+
+EMPLOYEE_A = _identity("employee-a", ORG_A, Role.EMPLOYEE)
+EMPLOYEE_A2 = _identity("employee-a2", ORG_A, Role.EMPLOYEE)
+FINANCE_A = _identity("finance-a", ORG_A, Role.EMPLOYEE, Role.FINANCE)
+AUDITOR_A = _identity("auditor-a", ORG_A, Role.AUDITOR)
+APPROVER_ONLY_A = _identity("approver-a", ORG_A, Role.APPROVER)
+EMPLOYEE_B = _identity("employee-b", ORG_B, Role.EMPLOYEE)
+FINANCE_B = _identity("finance-b", ORG_B, Role.EMPLOYEE, Role.FINANCE)
+
+ALL_IDENTITIES = (
+    EMPLOYEE_A,
+    EMPLOYEE_A2,
+    FINANCE_A,
+    AUDITOR_A,
+    APPROVER_ONLY_A,
+    EMPLOYEE_B,
+    FINANCE_B,
+)
+DEV_AUTH_TOKENS = {i.token: i.identity for i in ALL_IDENTITIES}
+
+
+def alembic_config(database_url: str) -> Config:
+    config = Config(str(PROJECT_ROOT / "alembic.ini"))
+    config.attributes["database_url"] = database_url
+    return config
 
 
 @pytest.fixture
@@ -48,3 +114,44 @@ def postgres_url() -> str:
             pytest.fail(message)
         pytest.skip(message)
     return url
+
+
+@pytest.fixture(scope="session")
+def migrated_postgres_url(postgres_url: str) -> str:
+    command.upgrade(alembic_config(postgres_url), "head")
+    return postgres_url
+
+
+@pytest.fixture
+def db_engine(migrated_postgres_url: str) -> Iterator[Engine]:
+    """Engine on a migrated test database whose tables are emptied before each test."""
+    engine = create_db_engine(migrated_postgres_url)
+    with engine.begin() as connection:
+        # TRUNCATE bypasses the audit append-only row trigger; acceptable for test isolation.
+        connection.execute(text("TRUNCATE receipts, processing_jobs, audit_events"))
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture
+def storage_root(tmp_path: Path) -> Path:
+    return tmp_path / "storage"
+
+
+@pytest.fixture
+def api_settings(migrated_postgres_url: str, storage_root: Path) -> Settings:
+    return Settings(
+        app_env="test",
+        database_url=migrated_postgres_url,
+        storage_local_root=storage_root,
+        max_upload_bytes=64 * 1024,
+        dev_auth_tokens=DEV_AUTH_TOKENS,
+    )
+
+
+@pytest.fixture
+def api_client(api_settings: Settings, db_engine: Engine) -> Iterator[TestClient]:
+    with TestClient(create_app(api_settings)) as test_client:
+        yield test_client

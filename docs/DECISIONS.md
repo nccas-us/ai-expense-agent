@@ -78,3 +78,33 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 **Why:** Sync sessions keep Alembic, repositories and tests simple and avoid async-session pitfalls (lazy loading, event-loop-bound connections). The factory gives tests isolated apps with their own settings and keeps importing the app free of side effects. psycopg 3 supports async if we migrate later.
 
 **Consequences:** Revisit async SQLAlchemy only if profiling shows threadpool saturation under expected load. Code must not call blocking DB work from inside `async def` endpoints.
+
+---
+
+## ADR-007 — Development bearer-token authentication stub
+**Status:** Accepted (2026-10-11)
+
+**Context:** Phase 1 needs authenticated, organization-scoped endpoints and authorization tests, but the production identity provider is an open product decision (REQUIREMENTS §6). SECURITY.md §3 allows a development stub behind a clear interface.
+
+**Decision:** Define an `Authenticator` protocol (`token -> Principal | None`) and implement `DevTokenAuthenticator` from a static `DEV_AUTH_TOKENS` map of token to `{user_id, organization_id, roles}`. Configuration validation refuses dev tokens when `APP_ENV=production`. User and organization IDs are not yet foreign keys, since no `users` or `organizations` tables exist.
+
+**Why:** It unblocks role- and tenant-aware endpoints now, with real authorization tests. Routes and services depend only on `Principal`, so swapping in OIDC replaces one object in `create_app`.
+
+**Consequences:** Production can't run until an OIDC `Authenticator` exists, which is deliberate (fail closed). When `users` and `organizations` tables land, add FKs and map the identity provider's subject to `users.external_subject_id`.
+
+---
+
+## ADR-008 — Receipt intake: idempotency, exact-duplicate flagging, write ordering
+**Status:** Accepted (2026-10-11)
+
+**Context:** FR-001 and FR-005, plus the Phase 1 exit criteria: retried uploads must not create duplicates, exact duplicates must be detectable, and a stored receipt must never lose its artifact or audit record.
+
+**Decision:**
+- `Idempotency-Key` is optional and scoped per `(organization, user)`. It is stored on `receipts` with a unique constraint rather than in a separate table. Same key and same bytes (by SHA-256) replay the original response; same key and different bytes return `409`. If concurrent requests race, the loser hits the unique constraint, rolls back, deletes its artifact and returns the winner's result.
+- An exact SHA-256 match within the organization is **flagged** (`exact_duplicate_detected`; IDs in the audit event), **not rejected**. Only earlier receipts count, so a receipt's flag never changes and replays stay identical.
+- Write order: write the artifact to write-once storage first, then commit the receipt, processing job and `RECEIPT_UPLOADED` audit event in one transaction. If the transaction fails, the artifact is deleted (best effort, logged).
+- Audit immutability is enforced by a database trigger as well as by the code.
+
+**Why:** Duplicates are legitimate to submit (a colleague with the same group receipt) and must go to review, never be silently discarded (ARCHITECTURE §11). With storage written first, a committed receipt always has its artifact; the opposite failure, an orphaned object with no row, is harmless and can be swept up later.
+
+**Consequences:** Phase 4's duplicate engine should consume these flags and the hash index rather than re-hashing. A cleanup job for orphaned objects is a TODO before production.

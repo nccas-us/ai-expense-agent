@@ -43,6 +43,11 @@ Controls:
 - Malware-scanning integration point.
 - Never execute uploaded files.
 
+Phase 1 status:
+- Done: magic-byte allow-list (JPEG/PNG/PDF), with declared type and extension cross-checked. Bounded reads that stop soon after `MAX_UPLOAD_BYTES` is exceeded. Server-generated, organization-scoped UUID object keys; key validation stops path traversal in local storage. Write-once storage (`put` never overwrites).
+- Not yet: malware scanning, and PDF page limits (needs a PDF parser; add with extraction).
+- Gap: the multipart body is parsed, and spooled to disk by Starlette, before authentication and the size check run. Production must also cap request body size at the proxy/WAF, slightly above `MAX_UPLOAD_BYTES`.
+
 ### Duplicate/Replay Submission
 Controls:
 - Receipt hashing.
@@ -67,6 +72,8 @@ Controls:
 
 ## 3. Authentication
 MVP may use a development authentication stub behind a clear interface.
+
+**Implemented (ADR-007):** `app/security/authentication.py` defines the `Authenticator` protocol. `DevTokenAuthenticator` maps static bearer tokens from `DEV_AUTH_TOKENS` to a user, organization and roles. Settings validation refuses `DEV_AUTH_TOKENS` when `APP_ENV=production`, so production can't start with the stub enabled; with no authenticator configured, every request is 401 (fail closed). Tokens are excluded from settings `repr` and `model_dump`.
 
 Production must use a real identity provider (OIDC/OAuth2 recommended).
 

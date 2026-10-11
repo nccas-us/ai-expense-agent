@@ -8,6 +8,9 @@
 - Store currency as ISO-4217 code.
 - Prefer append-only records for audit evidence and approval actions.
 - Soft deletion/retention strategy must be explicit for financial records.
+- Identifiers longer than 63 characters are truncated by PostgreSQL, so constraint and index names must stay under that.
+
+**Implementation status (Phase 1):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
 
 ## 2. Core Entities
 
@@ -42,13 +45,20 @@
 - `object_key`
 - `content_type`
 - `size_bytes`
-- `sha256`
-- `upload_status`
+- `sha256` (lowercase hex; check constraint)
+- `upload_status` (`STORED`; `PENDING_SCAN` expected with malware scanning)
+- `idempotency_key` (nullable; client `Idempotency-Key`)
 - `created_at`
 
 Indexes:
 - `(organization_id, sha256)`
 - `(organization_id, owner_user_id, created_at)`
+
+Unique:
+- `object_key`
+- `(organization_id, owner_user_id, idempotency_key)`. NULLs are distinct, so uploads without a key never collide. This constraint is what makes concurrent retries safe.
+
+`object_key` is `organizations/{organization_id}/receipts/{receipt_id}`, generated server-side and never derived from the client filename. The original filename isn't stored, since it can contain personal data.
 
 ### ReceiptExtraction
 - `id`
@@ -216,7 +226,11 @@ Unique:
 - `metadata_json` (sanitized)
 - `created_at`
 
-Audit events are append-only through application permissions.
+Audit events are append-only. The repository exposes no update or delete, and a `BEFORE UPDATE OR DELETE` trigger (`audit_events_append_only`) rejects mutations in the database itself. `TRUNCATE` is not covered by row triggers; the production application role must not own the table.
+
+Index: `(organization_id, entity_type, entity_id, created_at)`.
+
+Actions in use: `RECEIPT_UPLOADED`. Its metadata holds `content_type`, `size_bytes`, `sha256`, `processing_job_id`, `idempotency_key_supplied` and `exact_duplicate_of[]`, and never the filename or file contents.
 
 ### ProcessingJob
 - `id`
@@ -230,6 +244,11 @@ Audit events are append-only through application permissions.
 - `last_error_code`
 - `created_at`
 - `updated_at`
+
+Unique:
+- `(organization_id, job_type, entity_id)`. One job per entity and type; retries reuse it and increment `attempt_count`.
+
+Index: `(status, available_at)` for worker polling. Job types in use: `RECEIPT_EXTRACTION`, created `PENDING` at upload. The worker that runs it arrives in Phase 2.
 
 ## 3. Relationship Sketch
 

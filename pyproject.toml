@@ -16,6 +16,8 @@ dependencies = [
     "sqlalchemy>=2.0.30,<2.1",
     "alembic>=1.13,<2",
     "psycopg[binary]>=3.2,<4",
+    # Multipart parser FastAPI requires for UploadFile (receipt uploads).
+    "python-multipart>=0.0.20",
 ]
 
 [project.optional-dependencies]
@@ -42,6 +44,9 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "S", "N", "SIM", "RUF"]
+# N818: error names follow the docs/DESIGN.md §8 taxonomy (e.g. UnsupportedReceiptType), which
+# reads as domain vocabulary and does not use an "Error" suffix.
+ignore = ["N818"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
