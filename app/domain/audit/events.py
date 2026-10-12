@@ -10,6 +10,8 @@ class ActorType(StrEnum):
 
 class AuditAction(StrEnum):
     RECEIPT_UPLOADED = "RECEIPT_UPLOADED"
+    RECEIPT_EXTRACTED = "RECEIPT_EXTRACTED"
+    RECEIPT_EXTRACTION_FAILED = "RECEIPT_EXTRACTION_FAILED"
 
 
 class EntityType(StrEnum):

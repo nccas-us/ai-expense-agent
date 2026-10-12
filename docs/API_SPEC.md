@@ -35,6 +35,7 @@ Error codes in use:
 | 401 | `AUTHENTICATION_REQUIRED` | Missing, malformed or unknown bearer token |
 | 403 | `FORBIDDEN` | Role can never perform the action |
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
+| 404 | `EXTRACTION_NOT_AVAILABLE` | Receipt is visible to the caller but has no extraction yet (`details.processing_status`) |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | Same `Idempotency-Key`, different request body |
 | 413 | `RECEIPT_TOO_LARGE` | Upload over `MAX_UPLOAD_BYTES` (`details.max_bytes`) |
 | 415 | `UNSUPPORTED_RECEIPT_TYPE` | Not JPEG/PNG/PDF by magic bytes, or declared type/extension contradicts contents |
@@ -87,15 +88,42 @@ Visible to the owner, and to `FINANCE`, `ADMIN` and `AUDITOR` in the same organi
 }
 ```
 
-### GET `/receipts/{receipt_id}/extraction`
-Returns latest structured extraction and confidence, excluding raw sensitive provider payload.
+### GET `/receipts/{receipt_id}/extraction` (implemented)
+Latest schema-validated extraction (ADR-009). Same visibility as `GET /receipts/{id}`; others get `404 NOT_FOUND`. If the receipt is visible but extraction hasn't succeeded yet, `404 EXTRACTION_NOT_AVAILABLE` with `details.processing_status` (`PENDING`, `RUNNING`, `RETRY_WAIT` or `FAILED`).
+```json
+{
+  "extraction_id": "uuid",
+  "receipt_id": "uuid",
+  "status": "NEEDS_REVIEW",
+  "merchant": "Acme Bistro",
+  "transaction_date": "2026-10-10",
+  "total": {"amount": "48.27", "currency": "USD"},
+  "tax": {"amount": "3.27", "currency": "USD"},
+  "tip": null,
+  "receipt_number": "ABC-123",
+  "payment_hint": "Visa ****1234",
+  "line_items": [{"description": "Pasta", "quantity": "2", "amount": {"amount": "37.00", "currency": "USD"}}],
+  "confidence": {"merchant": 0.98, "transaction_date": 0.62, "total": 0.99, "tax": 0.95},
+  "issues": [{"code": "LOW_CONFIDENCE", "field": "transaction_date", "details": {"confidence": 0.62, "threshold": 0.85}}],
+  "provider": "anthropic",
+  "model": "claude-opus-5-5",
+  "prompt_version": "receipt-extraction-v1",
+  "validation_config_version": "extraction-validation-v1",
+  "created_at": "2026-10-12T06:06:37.532528Z"
+}
+```
+- `status` is `COMPLETE` (no issues) or `NEEDS_REVIEW` (one or more `issues`). Values are reported as extracted, never repaired.
+- Amounts are decimal strings with the scale printed on the receipt (`"1280"` for JPY, `"12.50"` for USD). Every amount carries its own currency.
+- `confidence` has keys only for fields the model gave a confidence for.
+- Issue codes: `MISSING_REQUIRED_FIELD`, `LOW_CONFIDENCE`, `NON_POSITIVE_TOTAL`, `NEGATIVE_AMOUNT`, `CURRENCY_MISMATCH`, `AMOUNTS_EXCEED_TOTAL`, `DATE_IN_FUTURE`, `DATE_IMPLAUSIBLE`.
+- Card numbers are masked to the last four digits. Raw provider payloads, token counts and provider request IDs are never returned.
 
 ## 5. Processing
 ### POST `/receipts/{receipt_id}/process`
 Explicitly start/retry processing when allowed.
 
 ### GET `/processing-jobs/{job_id}` (implemented)
-Visible to whoever can see the job's receipt.
+Visible to whoever can see the job's receipt. Jobs are run by the extraction worker (ADR-010). `last_error_code` is one of `AI_PROVIDER_UNAVAILABLE`, `AI_PROVIDER_ERROR`, `AI_OUTPUT_INVALID`, `RECEIPT_NOT_PROCESSABLE`, `RECEIPT_ARTIFACT_MISSING`, `RECEIPT_INTEGRITY_MISMATCH`, `STORAGE_UNAVAILABLE`, `LEASE_EXPIRED` or `INTERNAL_ERROR`. It is set while a job waits to retry (`RETRY_WAIT`) and when it has `FAILED`, and is cleared on success.
 ```json
 {
   "job_id": "uuid",

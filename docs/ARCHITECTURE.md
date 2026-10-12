@@ -148,6 +148,8 @@ class ExpenseClassifier(Protocol):
 
 Application/domain code must not import Anthropic SDK types.
 
+As built (ADR-009): `ReceiptExtractionProvider` in `app/ai/providers/base.py` (sync), `ClaudeReceiptProvider` and `MockReceiptProvider` behind it, and `ReceiptExtractor` in `app/ai/extractor.py` doing strict validation. The worker (ADR-010) is the only caller.
+
 ## 6. State Machine
 
 ```text
@@ -190,6 +192,8 @@ Receipt extraction can be asynchronous. Start with one of:
 - A simple durable job table + worker for MVP production readiness.
 
 Prefer a durable database-backed job record before introducing a separate message broker.
+
+Implemented (ADR-010): `python -m app.worker` claims `processing_jobs` rows with `SELECT … FOR UPDATE SKIP LOCKED`, with leases, bounded retries and attempt-number fencing.
 
 ## 9. Multi-Tenancy
 For an initial single-company/internal deployment, `organization_id` should still exist on business entities so migration to multi-tenant SaaS is possible.

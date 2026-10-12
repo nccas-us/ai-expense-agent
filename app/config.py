@@ -36,8 +36,42 @@ class Settings(BaseSettings):
     # Tokens are credentials: excluded from repr and model_dump.
     dev_auth_tokens: dict[str, DevIdentity] = Field(default_factory=dict, repr=False, exclude=True)
 
+    # Receipt extraction (ADR-009). "mock" returns a fixed synthetic extraction for offline
+    # development and is refused in production. Only the worker reads the API key.
+    ai_provider: Literal["mock", "anthropic"] = "mock"
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str = "claude-opus-5-5"
+    anthropic_max_tokens: int = Field(default=4096, ge=256, le=32_000)
+    anthropic_timeout_seconds: float = Field(default=120, gt=0, le=600)
+    # SDK-level retries within one attempt, for brief blips. Job-level retries are separate.
+    anthropic_max_retries: int = Field(default=2, ge=0, le=5)
+
+    # Extraction worker (ADR-010).
+    extraction_max_attempts: int = Field(default=3, ge=1, le=10)
+    extraction_retry_base_seconds: int = Field(default=30, ge=1, le=3600)
+    # A RUNNING job whose lease is older than this is presumed abandoned and reclaimed.
+    extraction_lease_seconds: int = Field(default=600, ge=30, le=86_400)
+    worker_poll_interval_seconds: float = Field(default=2.0, gt=0, le=60)
+
     @model_validator(mode="after")
     def _forbid_dev_auth_in_production(self) -> Self:
         if self.app_env == "production" and self.dev_auth_tokens:
             raise ValueError("DEV_AUTH_TOKENS must not be set when APP_ENV=production.")
+        return self
+
+    @model_validator(mode="after")
+    def _forbid_mock_ai_in_production(self) -> Self:
+        if self.app_env == "production" and self.ai_provider == "mock":
+            raise ValueError("AI_PROVIDER=mock must not be used when APP_ENV=production.")
+        return self
+
+    @model_validator(mode="after")
+    def _lease_outlives_provider_call(self) -> Self:
+        # Otherwise a slow but healthy call could be reclaimed and run twice concurrently.
+        worst_case_call = self.anthropic_timeout_seconds * (self.anthropic_max_retries + 1)
+        if self.extraction_lease_seconds <= worst_case_call:
+            raise ValueError(
+                "EXTRACTION_LEASE_SECONDS must exceed ANTHROPIC_TIMEOUT_SECONDS x "
+                "(ANTHROPIC_MAX_RETRIES + 1)."
+            )
         return self

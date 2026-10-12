@@ -41,6 +41,8 @@ Exit criteria:
 - Tests cover invalid file and authorization cases.
 
 ## Phase 2 — AI Extraction
+**Status:** Implemented (2026-10-12), see ADR-009 and ADR-010. Exit criterion 1 is met and tested. Exit criterion 2 (evaluation baseline) is pending one real-model run (TESTING_EVALUATION §3).
+
 Goal: turn receipt into validated structured fields.
 
 Deliverables:

@@ -64,11 +64,14 @@ class TestDevAuthSettings:
                 _env_file=None,
                 app_env="production",
                 database_url=DB_URL,
+                ai_provider="anthropic",
                 dev_auth_tokens={"tok": _identity(Role.EMPLOYEE)},
             )
 
     def test_production_without_dev_tokens_is_allowed(self) -> None:
-        settings = Settings(_env_file=None, app_env="production", database_url=DB_URL)
+        settings = Settings(
+            _env_file=None, app_env="production", database_url=DB_URL, ai_provider="anthropic"
+        )
         assert settings.dev_auth_tokens == {}
 
     def test_tokens_hidden_from_repr_and_dump(self) -> None:

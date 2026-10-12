@@ -10,7 +10,7 @@
 - Soft deletion/retention strategy must be explicit for financial records.
 - Identifiers longer than 63 characters are truncated by PostgreSQL, so constraint and index names must stay under that.
 
-**Implementation status (Phase 1):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
+**Implementation status (Phase 2):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`. `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
 
 ## 2. Core Entities
 
@@ -60,24 +60,31 @@ Unique:
 
 `object_key` is `organizations/{organization_id}/receipts/{receipt_id}`, generated server-side and never derived from the client filename. The original filename isn't stored, since it can contain personal data.
 
-### ReceiptExtraction
+### ReceiptExtraction (implemented, migration 0003)
+One successful, schema-validated extraction (ADR-009, ADR-010). Immutable: a `BEFORE UPDATE OR DELETE` trigger (`receipt_extractions_immutable`) rejects edits; corrections belong on the expense draft (Phase 3).
 - `id`
-- `receipt_id`
-- `provider`
-- `model`
-- `prompt_version`
+- `organization_id`
+- `receipt_id` (FK `receipts`)
+- `processing_job_id` (FK `processing_jobs`)
+- `provider`, `model`, `prompt_version`, `validation_config_version`
+- `status` (`COMPLETE`, `NEEDS_REVIEW`)
 - `merchant`
 - `transaction_date`
-- `total_amount`
-- `currency`
-- `tax_amount`
-- `tip_amount`
+- `total_amount` + `currency`
+- `tax_amount` + `tax_currency`
+- `tip_amount` + `tip_currency`
 - `receipt_number`
-- `payment_hint_redacted`
+- `payment_hint_redacted` (at most the last four card digits)
 - `line_items_json`
-- `confidence_json`
+- `confidence_json` (per field, 0–1; absent key = no confidence given)
+- `issues_json` (`[{code, field, details}]` from the deterministic assessment)
 - `raw_structured_output_json` (sanitized, schema-validated)
+- `model_request_id`, `latency_ms`, `input_tokens`, `output_tokens`
 - `created_at`
+
+Amounts are unconstrained `NUMERIC`, which keeps the scale printed on the receipt; CHECKs bound them to 12 integer digits and 4 decimals, matching the schema. Tax and tip carry their own currency columns because a receipt can disagree with itself; a mismatch is reported as `CURRENCY_MISMATCH`, not converted. CHECKs require every amount to have a currency and currencies to be three uppercase letters.
+
+Index: `(organization_id, receipt_id, created_at)`; the API returns the latest row.
 
 Never persist hidden chain-of-thought.
 
@@ -230,7 +237,10 @@ Audit events are append-only. The repository exposes no update or delete, and a 
 
 Index: `(organization_id, entity_type, entity_id, created_at)`.
 
-Actions in use: `RECEIPT_UPLOADED`. Its metadata holds `content_type`, `size_bytes`, `sha256`, `processing_job_id`, `idempotency_key_supplied` and `exact_duplicate_of[]`, and never the filename or file contents.
+Actions in use (metadata never holds filenames, file contents or extracted values):
+- `RECEIPT_UPLOADED` (actor `USER`): `content_type`, `size_bytes`, `sha256`, `processing_job_id`, `idempotency_key_supplied`, `exact_duplicate_of[]`.
+- `RECEIPT_EXTRACTED` (actor `AI`, no actor ID): `extraction_id`, `processing_job_id`, `attempt`, `provider`, `model`, `prompt_version`, `validation_config_version`, `status`, `issue_codes[]`.
+- `RECEIPT_EXTRACTION_FAILED` (actor `SYSTEM`): `processing_job_id`, `attempts`, `error_code`, `provider`, `model`.
 
 ### ProcessingJob
 - `id`
@@ -248,7 +258,16 @@ Actions in use: `RECEIPT_UPLOADED`. Its metadata holds `content_type`, `size_byt
 Unique:
 - `(organization_id, job_type, entity_id)`. One job per entity and type; retries reuse it and increment `attempt_count`.
 
-Index: `(status, available_at)` for worker polling. Job types in use: `RECEIPT_EXTRACTION`, created `PENDING` at upload. The worker that runs it arrives in Phase 2.
+Index: `(status, available_at)` for worker polling. Job types in use: `RECEIPT_EXTRACTION`, created `PENDING` at upload and run by `python -m app.worker` (ADR-010):
+
+```text
+PENDING --claim--> RUNNING --ok--> SUCCEEDED
+                      |--retryable, attempts left--> RETRY_WAIT (available_at = now + backoff) --> RUNNING
+                      |--non-retryable or attempts exhausted--> FAILED
+RUNNING with locked_at older than the lease --reclaim--> RUNNING (attempt + 1), or FAILED (LEASE_EXPIRED)
+```
+
+`attempt_count` is incremented at claim and doubles as the fencing token: a worker may only finish the attempt it claimed.
 
 ## 3. Relationship Sketch
 

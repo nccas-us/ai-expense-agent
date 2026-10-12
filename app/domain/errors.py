@@ -48,3 +48,33 @@ class IdempotencyKeyReused(DomainError):
 
 class StorageUnavailable(DomainError):
     code = "STORAGE_UNAVAILABLE"
+
+
+class ExtractionNotAvailable(DomainError):
+    code = "EXTRACTION_NOT_AVAILABLE"
+
+
+class ReceiptNotProcessable(DomainError):
+    """The artifact can't be sent for extraction (e.g. over a provider's size limit).
+    Retrying won't help."""
+
+    code = "RECEIPT_NOT_PROCESSABLE"
+
+
+class AIProviderUnavailable(DomainError):
+    """Transient provider failure (network, timeout, rate limit, 5xx). Retryable."""
+
+    code = "AI_PROVIDER_UNAVAILABLE"
+
+
+class AIProviderError(DomainError):
+    """Provider rejected the request (auth, bad request, configuration). Not retryable."""
+
+    code = "AI_PROVIDER_ERROR"
+
+
+class AIOutputInvalid(DomainError):
+    """Model output failed schema validation or was incomplete. Retryable a bounded number of
+    times. `details` never contains the output itself."""
+
+    code = "AI_OUTPUT_INVALID"

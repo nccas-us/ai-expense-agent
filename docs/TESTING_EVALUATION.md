@@ -35,6 +35,19 @@ Golden workflows:
 6. ERP unavailable -> approved claim preserved + export retry.
 
 ## 3. AI Evaluation Dataset
+**Implemented (Phase 2):** `evals/receipts_v1.json` holds 13 synthetic cases: clean receipts (restaurant, hotel, rideshare, office, invoice, retail discount), non-USD (EUR comma decimals, JPY zero-decimal, GBP, CAD inferred from a `$` receipt), a missing date, and three prompt-injection receipts. `evals/synthetic_pdf.py` renders each to a PDF at run time, so no binaries or real receipts are committed. Images (blurry/rotated photos, handwriting) and multi-page invoices aren't covered yet; they need permissioned or synthetic image fixtures.
+
+Run it (never part of `pytest`):
+```text
+python -m evals.receipt_extraction --provider oracle                    # harness self-check, free
+python -m evals.receipt_extraction --provider anthropic                 # PAID: one call per case
+    --write-baseline evals/baselines/receipt-extraction-v1.<model>.json # record a baseline
+    --baseline evals/baselines/<file>.json [--tolerance 0.0]            # exit 1 on regression
+```
+Each case goes through the production path (`ReceiptExtractor`: provider, strict validation, redaction). Fields score `CORRECT` (including a correct `null`), `WRONG`, `MISSED` or `HALLUCINATED`; schema failures count as failures for every field. The summary reports per-field accuracy, primary-field accuracy on clean receipts (target ≥ 0.95, REQUIREMENTS §5), the adversarial pass rate (every field still correct), the review rate, latency and tokens. Full reports go to `var/evals/` (gitignored); baselines record outcomes only.
+
+**Baseline status:** not yet recorded. It needs one paid run with `ANTHROPIC_API_KEY` set; commit the resulting baseline file.
+
 Create a versioned, privacy-safe evaluation set containing representative receipts:
 - Restaurants.
 - Hotels.

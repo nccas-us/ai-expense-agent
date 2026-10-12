@@ -127,8 +127,10 @@ def db_engine(migrated_postgres_url: str) -> Iterator[Engine]:
     """Engine on a migrated test database whose tables are emptied before each test."""
     engine = create_db_engine(migrated_postgres_url)
     with engine.begin() as connection:
-        # TRUNCATE bypasses the audit append-only row trigger; acceptable for test isolation.
-        connection.execute(text("TRUNCATE receipts, processing_jobs, audit_events"))
+        # TRUNCATE bypasses the append-only row triggers; acceptable for test isolation.
+        connection.execute(
+            text("TRUNCATE receipt_extractions, receipts, processing_jobs, audit_events")
+        )
     try:
         yield engine
     finally:

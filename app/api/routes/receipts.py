@@ -1,6 +1,6 @@
 import uuid
-from datetime import datetime
-from typing import Annotated
+from datetime import date, datetime
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Header, Request, UploadFile, status
 from pydantic import BaseModel
@@ -11,6 +11,7 @@ from app.api.dependencies import (
     get_receipt_query_service,
 )
 from app.domain.processing.jobs import JobStatus, JobType
+from app.domain.receipts.extraction import ExtractionStatus
 from app.domain.receipts.file_types import ReceiptFileType
 from app.domain.receipts.statuses import UploadStatus
 from app.security.principal import Principal
@@ -49,6 +50,38 @@ class ProcessingJobResponse(BaseModel):
             attempt_count=view.attempt_count,
             last_error_code=view.last_error_code,
         )
+
+
+class MoneyResponse(BaseModel):
+    amount: str
+    currency: str
+
+
+class ExtractionIssueResponse(BaseModel):
+    code: str
+    field: str | None
+    details: dict[str, Any]
+
+
+class ExtractionResponse(BaseModel):
+    extraction_id: uuid.UUID
+    receipt_id: uuid.UUID
+    status: ExtractionStatus
+    merchant: str | None
+    transaction_date: date | None
+    total: MoneyResponse | None
+    tax: MoneyResponse | None
+    tip: MoneyResponse | None
+    receipt_number: str | None
+    payment_hint: str | None
+    line_items: list[dict[str, Any]]
+    confidence: dict[str, float]
+    issues: list[ExtractionIssueResponse]
+    provider: str
+    model: str
+    prompt_version: str
+    validation_config_version: str
+    created_at: datetime
 
 
 class ReceiptResponse(BaseModel):
@@ -113,6 +146,35 @@ def get_receipt(
         upload_status=view.upload_status,
         created_at=view.created_at,
         processing=ProcessingJobResponse.from_view(view.processing),
+    )
+
+
+@router.get("/receipts/{receipt_id}/extraction")
+def get_receipt_extraction(
+    receipt_id: uuid.UUID,
+    principal: Annotated[Principal, Depends(get_principal)],
+    service: Annotated[ReceiptQueryService, Depends(get_receipt_query_service)],
+) -> ExtractionResponse:
+    view = service.get_extraction(principal, receipt_id)
+    return ExtractionResponse(
+        extraction_id=view.extraction_id,
+        receipt_id=view.receipt_id,
+        status=ExtractionStatus(view.status),
+        merchant=view.merchant,
+        transaction_date=view.transaction_date,
+        total=MoneyResponse(**view.total) if view.total else None,
+        tax=MoneyResponse(**view.tax) if view.tax else None,
+        tip=MoneyResponse(**view.tip) if view.tip else None,
+        receipt_number=view.receipt_number,
+        payment_hint=view.payment_hint,
+        line_items=view.line_items,
+        confidence=view.confidence,
+        issues=[ExtractionIssueResponse(**issue) for issue in view.issues],
+        provider=view.provider,
+        model=view.model,
+        prompt_version=view.prompt_version,
+        validation_config_version=view.validation_config_version,
+        created_at=view.created_at,
     )
 
 

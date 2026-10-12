@@ -18,12 +18,17 @@ dependencies = [
     "psycopg[binary]>=3.2,<4",
     # Multipart parser FastAPI requires for UploadFile (receipt uploads).
     "python-multipart>=0.0.20",
+    # Claude provider (app/ai/providers/claude.py only). Brings httpx2 and truststore; truststore
+    # makes TLS use the OS trust store.
+    "anthropic>=1.13,<2",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.2",
-    "httpx>=0.27",
+    # Starlette's TestClient prefers httpx2 when installed (anthropic depends on it); tests also
+    # use it directly to mock the Anthropic API transport.
+    "httpx2>=2.13",
     "ruff>=0.6",
     "mypy>=1.11",
 ]

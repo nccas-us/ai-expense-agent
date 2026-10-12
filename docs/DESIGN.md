@@ -206,6 +206,8 @@ Use correlation/request IDs across:
 Log structured metadata, not raw receipt contents.
 
 ## 10. Provider Abstraction
+As implemented (ADR-009), the receipt provider port is synchronous and returns raw JSON text plus `ModelCallMetadata`; validation happens once, in `app/ai/extractor.py`. The sketch below is the original design.
+
 Example:
 ```python
 @dataclass(frozen=True)

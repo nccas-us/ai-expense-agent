@@ -1,9 +1,10 @@
 import uuid
+from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
-from app.domain.processing.jobs import JobType
+from app.domain.processing.jobs import JobStatus, JobType
 from app.persistence.models import ProcessingJob
 
 
@@ -30,4 +31,47 @@ class ProcessingJobRepository:
                 ProcessingJob.job_type == job_type,
                 ProcessingJob.entity_id == entity_id,
             )
+        )
+
+    # Worker queue operations. These are the only queries not scoped to one organization: the
+    # worker is a system process serving every tenant, and each job carries its organization_id,
+    # which all subsequent reads use.
+
+    def lock_next_runnable(
+        self, job_type: JobType, *, now: datetime, lease_expired_before: datetime
+    ) -> ProcessingJob | None:
+        """Row-lock the next job that is due, or RUNNING with an expired lease (its worker died).
+        SKIP LOCKED lets concurrent workers each take a different job without blocking."""
+        return self._session.scalar(
+            select(ProcessingJob)
+            .where(
+                ProcessingJob.job_type == job_type,
+                or_(
+                    and_(
+                        ProcessingJob.status.in_([JobStatus.PENDING, JobStatus.RETRY_WAIT]),
+                        ProcessingJob.available_at <= now,
+                    ),
+                    and_(
+                        ProcessingJob.status == JobStatus.RUNNING,
+                        ProcessingJob.locked_at < lease_expired_before,
+                    ),
+                ),
+            )
+            .order_by(ProcessingJob.available_at, ProcessingJob.id)
+            .limit(1)
+            .with_for_update(skip_locked=True)
+        )
+
+    def lock_running_attempt(self, job_id: uuid.UUID, attempt: int) -> ProcessingJob | None:
+        """Row-lock the job only if it is still RUNNING the given attempt. `attempt_count` acts
+        as a fencing token: if the lease expired and another worker reclaimed the job, this
+        returns None and the stale worker's result is discarded."""
+        return self._session.scalar(
+            select(ProcessingJob)
+            .where(
+                ProcessingJob.id == job_id,
+                ProcessingJob.status == JobStatus.RUNNING,
+                ProcessingJob.attempt_count == attempt,
+            )
+            .with_for_update()
         )

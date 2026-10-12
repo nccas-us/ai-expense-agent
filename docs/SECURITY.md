@@ -35,6 +35,12 @@ Controls:
 - No arbitrary tool access during extraction.
 - Deterministic policy and authorization after model output.
 
+Phase 2 status (ADR-009):
+- The system prompt declares the document untrusted data with no authority; receipt content travels only as a document/image block, never interpolated into prompt text.
+- Extraction has no tools. Output is constrained by a JSON schema and then strictly validated: unknown keys such as `approved` or `decision` reject the whole output.
+- Deterministic checks (amount consistency, dates, confidence thresholds) run after validation, so a model that is "convinced" to report a wrong total with high confidence still lands in `NEEDS_REVIEW` when the numbers don't add up.
+- Covered by unit tests (`tests/unit/test_extractor.py`, `test_extraction_schema.py`) and by adversarial cases in the opt-in evaluation set (`evals/receipts_v1.json`).
+
 ### Malicious File Upload
 Controls:
 - MIME/magic-byte checks.
@@ -45,7 +51,7 @@ Controls:
 
 Phase 1 status:
 - Done: magic-byte allow-list (JPEG/PNG/PDF), with declared type and extension cross-checked. Bounded reads that stop soon after `MAX_UPLOAD_BYTES` is exceeded. Server-generated, organization-scoped UUID object keys; key validation stops path traversal in local storage. Write-once storage (`put` never overwrites).
-- Not yet: malware scanning, and PDF page limits (needs a PDF parser; add with extraction).
+- Not yet: malware scanning, and PDF page limits. Oversized PDFs are rejected by the provider API as a non-retryable error (`AI_PROVIDER_ERROR`), but a page cap before sending would bound cost.
 - Gap: the multipart body is parsed, and spooled to disk by Starlette, before authentication and the size check run. Production must also cap request body size at the proxy/WAF, slightly above `MAX_UPLOAD_BYTES`.
 
 ### Duplicate/Replay Submission
@@ -103,6 +109,13 @@ Examples:
 - Card/payment hints masked; do not store full PAN unless a separately reviewed PCI-compliant requirement is introduced.
 
 ## 6. LLM Data Handling
+Implemented (ADR-009, ADR-010):
+- Sent to Anthropic per extraction: the receipt file (base64 PDF or image) and the fixed extraction prompt. No employee, organization, user or policy data, and no credentials.
+- Stored: the validated, redacted output and call metadata (provider, model, prompt version, latency, tokens, provider request ID). No prompts, raw responses or reasoning.
+- Card numbers are masked during validation, before anything is stored, returned or logged.
+- Only the worker process reads `ANTHROPIC_API_KEY`; the API process never builds a provider. The key is a `SecretStr`, excluded from settings `repr` and dumps.
+- Logs carry job IDs, attempts and error codes only. Validation errors report failing field paths, never values.
+
 Before production:
 - Document which fields/artifacts are sent to each provider.
 - Configure provider data-retention/privacy settings appropriate to customer requirements.

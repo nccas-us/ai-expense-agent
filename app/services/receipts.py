@@ -10,8 +10,9 @@ import hashlib
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
-from typing import BinaryIO
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, BinaryIO
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,6 +21,7 @@ from app.domain.audit.events import ActorType, AuditAction, EntityType
 from app.domain.errors import (
     AuthorizationError,
     EmptyReceipt,
+    ExtractionNotAvailable,
     IdempotencyKeyReused,
     NotFound,
     ReceiptTooLarge,
@@ -32,6 +34,7 @@ from app.integrations.storage.base import ObjectStorage, ObjectStorageError
 from app.persistence.models import AuditEvent, ProcessingJob, Receipt
 from app.persistence.repositories.audit_events import AuditEventRepository
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
+from app.persistence.repositories.receipt_extractions import ReceiptExtractionRepository
 from app.persistence.repositories.receipts import ReceiptRepository
 from app.security.authorization import can_upload_receipt, can_view_receipt
 from app.security.principal import Principal
@@ -69,6 +72,31 @@ class ReceiptView:
     upload_status: UploadStatus
     created_at: datetime
     processing: ProcessingJobView
+
+
+@dataclass(frozen=True)
+class ExtractionView:
+    """Latest extraction, as stored. Amounts are Decimal strings; JSON fields are already
+    sanitized (redacted card data, no raw provider payload)."""
+
+    extraction_id: uuid.UUID
+    receipt_id: uuid.UUID
+    status: str
+    merchant: str | None
+    transaction_date: date | None
+    total: dict[str, str] | None
+    tax: dict[str, str] | None
+    tip: dict[str, str] | None
+    receipt_number: str | None
+    payment_hint: str | None
+    line_items: list[dict[str, Any]]
+    confidence: dict[str, float]
+    issues: list[dict[str, Any]]
+    provider: str
+    model: str
+    prompt_version: str
+    validation_config_version: str
+    created_at: datetime
 
 
 def read_bounded(stream: BinaryIO, max_bytes: int) -> bytes:
@@ -254,6 +282,7 @@ class ReceiptQueryService:
     def __init__(self, session: Session) -> None:
         self._receipts = ReceiptRepository(session)
         self._jobs = ProcessingJobRepository(session)
+        self._extractions = ReceiptExtractionRepository(session)
 
     def get_receipt(self, principal: Principal, receipt_id: uuid.UUID) -> ReceiptView:
         receipt = self._authorized_receipt(principal, receipt_id)
@@ -281,6 +310,39 @@ class ReceiptQueryService:
         self._authorized_receipt(principal, job.entity_id, not_found="Processing job not found.")
         return _job_view(job)
 
+    def get_extraction(self, principal: Principal, receipt_id: uuid.UUID) -> ExtractionView:
+        receipt = self._authorized_receipt(principal, receipt_id)
+        row = self._extractions.get_latest_for_receipt(receipt.organization_id, receipt.id)
+        if row is None:
+            job = self._jobs.get_for_entity(
+                receipt.organization_id, JobType.RECEIPT_EXTRACTION, receipt.id
+            )
+            # Safe to distinguish from NotFound: the caller is already authorized for the receipt.
+            raise ExtractionNotAvailable(
+                "No extraction is available for this receipt yet.",
+                details={"processing_status": job.status if job else None},
+            )
+        return ExtractionView(
+            extraction_id=row.id,
+            receipt_id=row.receipt_id,
+            status=row.status,
+            merchant=row.merchant,
+            transaction_date=row.transaction_date,
+            total=_money(row.total_amount, row.currency),
+            tax=_money(row.tax_amount, row.tax_currency),
+            tip=_money(row.tip_amount, row.tip_currency),
+            receipt_number=row.receipt_number,
+            payment_hint=row.payment_hint_redacted,
+            line_items=row.line_items_json,
+            confidence=row.confidence_json,
+            issues=row.issues_json,
+            provider=row.provider,
+            model=row.model,
+            prompt_version=row.prompt_version,
+            validation_config_version=row.validation_config_version,
+            created_at=row.created_at,
+        )
+
     def _authorized_receipt(
         self, principal: Principal, receipt_id: uuid.UUID, not_found: str = "Receipt not found."
     ) -> Receipt:
@@ -289,6 +351,13 @@ class ReceiptQueryService:
         if receipt is None or not can_view_receipt(principal, receipt.owner_user_id):
             raise NotFound(not_found)
         return receipt
+
+
+def _money(amount: Decimal | None, currency: str | None) -> dict[str, str] | None:
+    if amount is None or currency is None:
+        return None
+    # The column preserves the extracted scale, so this round-trips the receipt's own digits.
+    return {"amount": str(amount), "currency": currency}
 
 
 def _job_view(job: ProcessingJob) -> ProcessingJobView:

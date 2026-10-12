@@ -108,3 +108,43 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 **Why:** Duplicates are legitimate to submit (a colleague with the same group receipt) and must go to review, never be silently discarded (ARCHITECTURE §11). With storage written first, a committed receipt always has its artifact; the opposite failure, an orphaned object with no row, is harmless and can be swept up later.
 
 **Consequences:** Phase 4's duplicate engine should consume these flags and the hash index rather than re-hashing. A cleanup job for orphaned objects is a TODO before production.
+
+---
+
+## ADR-009 — AI extraction boundary: sync provider port, structured outputs, strict validation
+**Status:** Accepted (2026-10-12). Refines the `async` sketch in DESIGN.md §10.
+
+**Context:** Phase 2 turns a stored receipt into structured fields. Model output is untrusted (prompt injection via receipt text, malformed or truncated output), money must stay exact, and the domain must not depend on a vendor SDK (ADR-003).
+
+**Decision:**
+- `ReceiptExtractionProvider` (`app/ai/providers/base.py`) is a **synchronous** port that returns the model's raw JSON text plus call metadata (provider, model, latency, tokens, request ID). It runs in the worker, which uses sync SQLAlchemy (ADR-006); an async port would buy nothing there. Only `app/ai/providers/` imports `anthropic`.
+- `ClaudeReceiptProvider` sends the receipt as a base64 `document` (PDF) or `image` block plus a fixed instruction, and constrains output with structured outputs (`output_config.format` = JSON schema derived from the Pydantic model). No employee, organization or policy context is sent. Anything but `stop_reason == "end_turn"` (truncation, refusal) is invalid output. SDK errors map to `AIProviderUnavailable` (network, timeout, 408/409/429/5xx: retryable) or `AIProviderError` (other 4xx: not retryable). Images over the API's 5 MB base64 limit fail before any call.
+- `ReceiptExtractor` is the single place output is validated: `ReceiptExtractionOutput.model_validate_json` in **strict** mode. Every key is required (absence must be an explicit `null`), unknown keys are rejected, amounts must be decimal strings (JSON numbers would pass through binary floats), currencies must be ISO-4217, dates ISO `YYYY-MM-DD`, confidences 0–1, strings length-bounded. Failures raise `AIOutputInvalid` whose details name fields, never values.
+- Card numbers are redacted **during validation** (`payment_hint` keeps at most the last four digits; 13–19 digit runs in free text are masked), so no validated object ever holds an unmasked PAN. `receipt_number` is not redacted because it is a duplicate-detection signal.
+- Deterministic assessment (`assess_extraction`) runs after validation: missing required fields (merchant, date, total), confidence below `min_confidence` (0.85, uncalibrated; a missing confidence counts as low), non-positive total, negative or other-currency tax/tip, tax + tip exceeding the total, future or pre-2000 dates. Any issue means `NEEDS_REVIEW`; nothing is repaired. The rules are versioned (`extraction-validation-v1`) and the version is stored with each extraction.
+- The prompt is versioned (`receipt-extraction-v1`). A unit test pins a SHA-256 fingerprint of system prompt, instruction and schema, so any change forces a version bump and an evaluation run.
+- `AI_PROVIDER=mock` (the default) returns a fixed synthetic extraction labelled provider `mock`, for offline development. Settings refuse it when `APP_ENV=production`. Default model: `claude-opus-5-5` (`ANTHROPIC_MODEL`).
+
+**Why:** Constrained decoding makes valid output likely; strict validation makes invalid output harmless. Keeping the provider dumb and validation central means a new provider can't weaken the guarantees. Prompt-injection defense is structural (schema + deterministic checks), not reliant on the prompt.
+
+**Consequences:** Real-model accuracy is measured only by the opt-in evaluation (`python -m evals.receipt_extraction`), never by `pytest`. The confidence threshold must be calibrated against evaluation and pilot data before it gates any automation. PDF page limits remain a TODO; the API rejects oversized PDFs as a non-retryable error.
+
+---
+
+## ADR-010 — Extraction worker on the processing_jobs table
+**Status:** Accepted (2026-10-12)
+
+**Context:** Upload creates a `PENDING` `RECEIPT_EXTRACTION` job (ADR-008). Extraction is slow (seconds to minutes), can fail transiently, and must never produce two extractions for one attempt or leave partial state (NFR-003, ARCHITECTURE §8, §11).
+
+**Decision:**
+- A separate process, `python -m app.worker` (`--once` drains due jobs and exits), polls `processing_jobs`. No broker: PostgreSQL row locks are the queue.
+- Claim: `SELECT … FOR UPDATE SKIP LOCKED` on the oldest job that is `PENDING`/`RETRY_WAIT` and due, or `RUNNING` with `locked_at` older than `EXTRACTION_LEASE_SECONDS` (its worker died). Set `RUNNING`, `attempt_count += 1`, `locked_at = now`, and commit before calling the provider, so no transaction is held open across the slow call.
+- Finish: re-lock the job only if it is still `RUNNING` **with the same `attempt_count`**. `attempt_count` is the fencing token: a worker whose lease expired and was superseded finds no row and discards its result (`LEASE_LOST`). On success, insert the `receipt_extractions` row, the `RECEIPT_EXTRACTED` audit event (actor `AI`) and set `SUCCEEDED`, all in one transaction.
+- Failures: retryable codes (`AI_PROVIDER_UNAVAILABLE`, `AI_OUTPUT_INVALID`, `STORAGE_UNAVAILABLE`, `INTERNAL_ERROR`) go to `RETRY_WAIT` with exponential backoff (`EXTRACTION_RETRY_BASE_SECONDS` × 2^(attempt−1), capped at 1 h) until `EXTRACTION_MAX_ATTEMPTS`; then `FAILED`. Non-retryable codes (`AI_PROVIDER_ERROR`, `RECEIPT_NOT_PROCESSABLE`, `RECEIPT_ARTIFACT_MISSING`, `RECEIPT_INTEGRITY_MISMATCH`) fail immediately. A lease that expires on the final attempt fails with `LEASE_EXPIRED`. Every terminal failure writes a `RECEIPT_EXTRACTION_FAILED` audit event (actor `SYSTEM`).
+- Before extracting, the worker re-hashes the stored artifact and refuses to extract bytes that don't match the receipt's SHA-256.
+- Settings validation requires the lease to exceed the worst-case provider call (`ANTHROPIC_TIMEOUT_SECONDS` × (`ANTHROPIC_MAX_RETRIES` + 1)), so a healthy slow call is never reclaimed mid-flight.
+- `receipt_extractions` rows are immutable (database trigger, as for `audit_events`). Only the worker holds the provider API key; the API process never builds a provider.
+
+**Why:** A durable job table was already the stated plan (ARCHITECTURE §8) and needs no new infrastructure. Committing the claim before the call keeps lock and connection time short, and the attempt-number fence makes "at most one extraction per attempt" hold even with hung workers.
+
+**Consequences:** The queue queries are the only repository queries not scoped to one organization (the worker serves all tenants; each job carries its `organization_id`). There is no API to retry a `FAILED` job yet (`POST /receipts/{id}/process` is still design only). Polling adds up to `WORKER_POLL_INTERVAL_SECONDS` latency; revisit with `LISTEN/NOTIFY` only if that matters.
