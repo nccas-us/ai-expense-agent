@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Auth: `get_principal` -> `Principal` (user, org, roles), always derived from the bearer token. Development-only `DevTokenAuthenticator` (ADR-007). Access rules live in `app/security/authorization.py`; unauthorized reads return `NotFound`, never 403.
 - Audit: write an `AuditEvent` in the **same transaction** as the state change. The table is append-only, enforced by a DB trigger, so tests that need a clean slate use `TRUNCATE`.
 - Storage: `ObjectStorage` protocol (write-once) with `LocalFileStorage` under `var/storage/` (gitignored). The upload flow writes the artifact first, then commits the DB rows, and deletes the artifact if the commit fails (ADR-008).
-- AI boundary (ADR-009): `app/ai/providers/` holds the provider port (`base.py`, sync), `claude.py` (the only module that imports `anthropic`) and `mock.py`. `app/ai/extractor.py` is the single place model output is validated (`app/ai/schemas.py`, strict Pydantic, card numbers redacted during validation). Deterministic checks live in `app/domain/receipts/extraction.py` (`assess_extraction`, versioned config). Money is `app/domain/money.py` (`Decimal` + ISO-4217).
+- AI boundary (ADR-009): `app/ai/providers/` holds the provider port (`base.py`, sync), `claude.py` (the only module that imports `anthropic`; default model `claude-haiku-5-5`, ADR-012), `ollama.py` (local models, ADR-011; single-page PDFs rendered to PNG by `rasterize.py`) and `mock.py`. `app/ai/extractor.py` is the single place model output is validated (`app/ai/schemas.py`, strict Pydantic, card numbers redacted during validation). Deterministic checks live in `app/domain/receipts/extraction.py` (`assess_extraction`, versioned config). Money is `app/domain/money.py` (`Decimal` + ISO-4217).
 - Prompt: `app/ai/prompts/receipt_extraction.py`. Changing the prompt, instruction or schema breaks `tests/unit/test_prompts.py` on purpose: bump `PROMPT_VERSION`, re-run the evaluation, then update the pinned fingerprint.
 - Worker (ADR-010): `app/worker.py` runs `app/services/extraction.py`, which claims `processing_jobs` with `FOR UPDATE SKIP LOCKED`, calls the provider outside any transaction, and finishes only if `attempt_count` still matches (fencing). It writes `receipt_extractions` (immutable trigger) and the audit event in one transaction. Only the worker reads `ANTHROPIC_API_KEY`.
 - Evaluation: `evals/` (not shipped in the wheel). Synthetic receipts in `evals/receipts_v1.json` are rendered to PDFs at run time; never commit receipt binaries there.
@@ -23,6 +23,7 @@ Local gotchas:
 - AVG antivirus intercepts HTTPS. The venv's upgraded pip (≥ 24.2) uses the Windows trust store; a fresh venv's bundled pip needs `--use-feature=truststore` for its first `pip install --upgrade pip`.
 - On Windows, killing a `uvicorn --reload` parent process leaves its worker running on the port and serving **stale code**. If responses don't match the code (for example a bare `{"detail":"Not Found"}` instead of the error envelope), find leftover `spawn_main` python processes and stop them.
 - `.env` is read only at startup; `--reload` watches `.py` files only. Restart the server (and worker) after editing `.env`.
+- Ollama 0.40.3 can't load `llama3.2-vision:11b` ("unknown model architecture: 'mllama'"). `qwen2.5vl:7b` loads but is far less accurate than Claude (TESTING_EVALUATION §3). Mock Ollama in tests with `httpx2.MockTransport` (`tests/unit/test_ollama_provider.py`).
 - The `anthropic` SDK pulls in `httpx2`, and Starlette's `TestClient` prefers it when installed, so tests type responses as `httpx2.Response`. Mock the Anthropic API with `httpx2.MockTransport` (see `tests/unit/test_claude_provider.py`), never with real calls.
 - Uncommitted migrations may be edited, but `expense_test` keeps whatever version it last ran, and `upgrade head` won't notice the change. After editing an applied migration, downgrade it there too: `DATABASE_URL=postgresql+psycopg://expense:expense@localhost:55432/expense_test alembic downgrade <prev>`.
 
@@ -264,6 +265,7 @@ python -m app.worker --once     # process due jobs, then exit
 # AI evaluation (opt-in, never run by pytest; docs/TESTING_EVALUATION.md §3)
 python -m evals.receipt_extraction --provider oracle      # harness self-check, free
 python -m evals.receipt_extraction --provider anthropic   # PAID real-model run; needs ANTHROPIC_API_KEY
+python -m evals.receipt_extraction --provider ollama      # local model (OLLAMA_MODEL), free; needs Ollama running
 
 # tests
 pytest                                              # Postgres tests auto-skip if DB is down

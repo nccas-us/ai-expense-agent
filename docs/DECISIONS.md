@@ -159,3 +159,22 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 **Decision:** Default `ANTHROPIC_MODEL` to `claude-haiku-5-5`. On the `receipts-v1` evaluation it matched Opus on every gated metric (0.963 primary-field accuracy on clean receipts, 75/78 fields, 0 wrong or hallucinated, same adversarial pass rate) at a much lower per-token price. Its review rate was slightly higher (4 vs 3 of 13), from a lower confidence on an ambiguous date that it still read correctly. Opus remains one setting away.
 
 **Consequences:** Regressions are measured against `evals/baselines/receipt-extraction-v1.claude-haiku-5-5.json`. Thirteen synthetic receipts can't show subtle quality gaps; re-evaluate before production on a larger, permissioned set, and compare human-override rates by model in the pilot (TESTING_EVALUATION §10).
+
+---
+
+## ADR-011 — Optional local extraction provider via Ollama
+**Status:** Accepted (2026-10-12)
+
+**Context:** API cost per receipt was a concern, and some deployments may prefer that receipts never leave their own machines. The request was for Llama 3.2 Vision 11B, run locally for free.
+
+**Decision:**
+- Add `OllamaReceiptProvider` (`AI_PROVIDER=ollama`) behind the existing provider port. It calls Ollama's `/api/chat` with `format` set to the extraction JSON schema, `temperature` 0, a fixed context and an output cap. Output goes through the same strict validation, redaction and assessment as Claude's (ADR-009). Ollama is allowed in production; the mock provider still is not.
+- Local vision models take one image and no PDFs. Single-page PDFs are rendered to a bounded PNG with PDFium (`pypdfium2`, at most 1120 × 2240 px, never more than 3× upscale). Multi-page PDFs fail as `RECEIPT_NOT_PROCESSABLE` rather than being silently truncated to page one.
+- Default model `qwen2.5vl:7b`. `llama3.2-vision:11b` does not load on Ollama 0.40.3 ("unknown model architecture: 'mllama'"; ollama/ollama#16547).
+- Lease validation uses the selected provider's worst-case call: `OLLAMA_TIMEOUT_SECONDS` (default 300, no client retries) for Ollama.
+
+**Evidence (receipts-v1, 2026-10-12):** `qwen2.5vl:7b` scored 0.630 primary-field accuracy on clean receipts versus 0.963 for Claude Haiku/Opus, extracted the total on 1 of 13 receipts, produced 3 wrong or invented values, and sent 12 of 13 receipts to review. The model reads amounts correctly when asked in plain text; under schema-constrained decoding it returns null for most amounts, and a forced amount came back corrupted (`"{48.27}"`). Ollama's generic JSON mode was worse: invented keys and comma decimals failed strict validation on 12 of 13 receipts. Validation was not relaxed to accommodate it.
+
+**Why:** The provider port makes a local model a configuration choice, with no change to validation or the domain. Keeping it, despite the weak results, gives a zero-cost and fully local fallback, and a ready path to evaluate better local models as they appear.
+
+**Consequences:** Not recommended as the primary provider: at a 92% review rate it saves little work. Re-run `python -m evals.receipt_extraction --provider ollama` with `OLLAMA_MODEL=<model>` before considering any local model. The worker now parses untrusted PDFs with PDFium (SECURITY.md).

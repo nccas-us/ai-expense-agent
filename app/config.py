@@ -36,15 +36,25 @@ class Settings(BaseSettings):
     # Tokens are credentials: excluded from repr and model_dump.
     dev_auth_tokens: dict[str, DevIdentity] = Field(default_factory=dict, repr=False, exclude=True)
 
-    # Receipt extraction (ADR-009). "mock" returns a fixed synthetic extraction for offline
-    # development and is refused in production. Only the worker reads the API key.
-    ai_provider: Literal["mock", "anthropic"] = "mock"
+    # Receipt extraction (ADR-009, ADR-011). "mock" returns a fixed synthetic extraction for
+    # offline development and is refused in production. "ollama" runs a local model (no API
+    # cost; receipts stay on the machine). Only the worker reads provider settings.
+    ai_provider: Literal["mock", "anthropic", "ollama"] = "mock"
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-haiku-5-5"
     anthropic_max_tokens: int = Field(default=4096, ge=256, le=32_000)
     anthropic_timeout_seconds: float = Field(default=120, gt=0, le=600)
     # SDK-level retries within one attempt, for brief blips. Job-level retries are separate.
     anthropic_max_retries: int = Field(default=2, ge=0, le=5)
+
+    ollama_base_url: str = "http://localhost:11434"
+    # Evaluated 2026-10-12 (TESTING_EVALUATION §3): far below Claude; a free fallback only.
+    # llama3.2-vision:11b does not load on Ollama 0.40.3 (ADR-011).
+    ollama_model: str = "qwen2.5vl:7b"
+    ollama_max_tokens: int = Field(default=2048, ge=256, le=32_000)
+    # Local inference is slower than the API, and the first call also loads the model into
+    # memory. No client-side retries: a failed call is retried by the job runner.
+    ollama_timeout_seconds: float = Field(default=300, gt=0, le=3600)
 
     # Extraction worker (ADR-010).
     extraction_max_attempts: int = Field(default=3, ge=1, le=10)
@@ -68,10 +78,12 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _lease_outlives_provider_call(self) -> Self:
         # Otherwise a slow but healthy call could be reclaimed and run twice concurrently.
-        worst_case_call = self.anthropic_timeout_seconds * (self.anthropic_max_retries + 1)
+        if self.ai_provider == "ollama":
+            worst_case_call = self.ollama_timeout_seconds
+            limit = "OLLAMA_TIMEOUT_SECONDS"
+        else:
+            worst_case_call = self.anthropic_timeout_seconds * (self.anthropic_max_retries + 1)
+            limit = "ANTHROPIC_TIMEOUT_SECONDS x (ANTHROPIC_MAX_RETRIES + 1)"
         if self.extraction_lease_seconds <= worst_case_call:
-            raise ValueError(
-                "EXTRACTION_LEASE_SECONDS must exceed ANTHROPIC_TIMEOUT_SECONDS x "
-                "(ANTHROPIC_MAX_RETRIES + 1)."
-            )
+            raise ValueError(f"EXTRACTION_LEASE_SECONDS must exceed {limit}.")
         return self

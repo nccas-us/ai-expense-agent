@@ -2,6 +2,7 @@
 
     python -m evals.receipt_extraction --provider oracle      # harness self-check, free
     python -m evals.receipt_extraction --provider anthropic   # real model: PAID API calls
+    python -m evals.receipt_extraction --provider ollama      # local model (OLLAMA_MODEL), free
         [--baseline evals/baselines/<file>.json]              # exit 1 on regression
         [--write-baseline evals/baselines/<file>.json]
 
@@ -38,6 +39,7 @@ from app.ai.providers.base import (
 )
 from app.ai.providers.claude import ClaudeReceiptProvider
 from app.ai.providers.mock import MockReceiptProvider
+from app.ai.providers.ollama import OllamaReceiptProvider
 from app.config import Settings
 from app.domain.errors import DomainError
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION, assess_extraction
@@ -227,7 +229,7 @@ class OracleProvider:
         )
 
 
-class _AnthropicEvalSettings(BaseSettings):
+class _ProviderEvalSettings(BaseSettings):
     """Only what the evaluation needs; unlike app Settings it doesn't require DATABASE_URL."""
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -236,6 +238,10 @@ class _AnthropicEvalSettings(BaseSettings):
     anthropic_model: str = Settings.model_fields["anthropic_model"].default
     anthropic_max_tokens: int = Settings.model_fields["anthropic_max_tokens"].default
     anthropic_timeout_seconds: float = Settings.model_fields["anthropic_timeout_seconds"].default
+    ollama_base_url: str = Settings.model_fields["ollama_base_url"].default
+    ollama_model: str = Settings.model_fields["ollama_model"].default
+    ollama_max_tokens: int = Settings.model_fields["ollama_max_tokens"].default
+    ollama_timeout_seconds: float = Settings.model_fields["ollama_timeout_seconds"].default
 
 
 def build_provider(name: str, cases: Sequence[EvalCase]) -> ReceiptExtractionProvider:
@@ -243,7 +249,14 @@ def build_provider(name: str, cases: Sequence[EvalCase]) -> ReceiptExtractionPro
         return OracleProvider(cases)
     if name == "mock":
         return MockReceiptProvider()
-    settings = _AnthropicEvalSettings()
+    settings = _ProviderEvalSettings()
+    if name == "ollama":
+        return OllamaReceiptProvider.connect(
+            settings.ollama_base_url,
+            settings.ollama_model,
+            settings.ollama_max_tokens,
+            settings.ollama_timeout_seconds,
+        )
     if settings.anthropic_api_key is None:
         raise SystemExit("ANTHROPIC_API_KEY is required for --provider anthropic.")
     client = anthropic.Anthropic(
@@ -280,7 +293,9 @@ def build_report(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m evals.receipt_extraction")
-    parser.add_argument("--provider", required=True, choices=["oracle", "mock", "anthropic"])
+    parser.add_argument(
+        "--provider", required=True, choices=["oracle", "mock", "anthropic", "ollama"]
+    )
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
     parser.add_argument("--output", type=Path, help="full report (default under var/evals/)")
     parser.add_argument("--baseline", type=Path, help="compare and exit 1 on regression")

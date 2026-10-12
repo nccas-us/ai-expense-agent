@@ -21,6 +21,11 @@ dependencies = [
     # Claude provider (app/ai/providers/claude.py only). Brings httpx2 and truststore; truststore
     # makes TLS use the OS trust store.
     "anthropic>=1.13,<2",
+    # HTTP client for the Ollama provider (also what the anthropic SDK uses).
+    "httpx2>=2.13",
+    # Render single-page PDFs to PNG for image-only local vision models (ADR-011).
+    "pypdfium2>=5.14,<6",
+    "pillow>=12",
 ]
 
 [project.optional-dependencies]
@@ -60,3 +65,8 @@ ignore = ["N818"]
 python_version = "3.12"
 strict = true
 plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+# pypdfium2 ships no type information (no py.typed, no stubs package).
+module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true

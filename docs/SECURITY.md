@@ -111,6 +111,8 @@ Examples:
 ## 6. LLM Data Handling
 Implemented (ADR-009, ADR-010):
 - Sent to Anthropic per extraction: the receipt file (base64 PDF or image) and the fixed extraction prompt. No employee, organization, user or policy data, and no credentials.
+- With `AI_PROVIDER=ollama` (ADR-011) nothing leaves the worker's host: the same prompt and image go to a local Ollama server. Keep `OLLAMA_BASE_URL` on localhost or a private network; Ollama has no authentication of its own.
+- The Ollama path renders PDFs with PDFium (`pypdfium2`) inside the worker, so the worker parses untrusted PDFs. Rendering is size-bounded (at most 1120 × 2240 px) and limited to single-page documents; keep `pypdfium2` patched, and run the worker with minimal filesystem and network access.
 - Stored: the validated, redacted output and call metadata (provider, model, prompt version, latency, tokens, provider request ID). No prompts, raw responses or reasoning.
 - Card numbers are masked during validation, before anything is stored, returned or logged.
 - Only the worker process reads `ANTHROPIC_API_KEY`; the API process never builds a provider. The key is a `SecretStr`, excluded from settings `repr` and dumps.

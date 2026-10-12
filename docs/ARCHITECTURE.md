@@ -148,7 +148,7 @@ class ExpenseClassifier(Protocol):
 
 Application/domain code must not import Anthropic SDK types.
 
-As built (ADR-009): `ReceiptExtractionProvider` in `app/ai/providers/base.py` (sync), `ClaudeReceiptProvider` and `MockReceiptProvider` behind it, and `ReceiptExtractor` in `app/ai/extractor.py` doing strict validation. The worker (ADR-010) is the only caller.
+As built (ADR-009): `ReceiptExtractionProvider` in `app/ai/providers/base.py` (sync), `ClaudeReceiptProvider`, `OllamaReceiptProvider` (local, ADR-011) and `MockReceiptProvider` behind it, and `ReceiptExtractor` in `app/ai/extractor.py` doing strict validation. The worker (ADR-010) is the only caller.
 
 ## 6. State Machine
 

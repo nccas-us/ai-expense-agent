@@ -41,6 +41,7 @@ Run it (never part of `pytest`):
 ```text
 python -m evals.receipt_extraction --provider oracle                    # harness self-check, free
 python -m evals.receipt_extraction --provider anthropic                 # PAID: one call per case
+python -m evals.receipt_extraction --provider ollama                    # local model, free
     --write-baseline evals/baselines/receipt-extraction-v1.<model>.json # record a baseline
     --baseline evals/baselines/<file>.json [--tolerance 0.0]            # exit 1 on regression
 ```
@@ -62,7 +63,9 @@ Each case goes through the production path (`ReceiptExtractor`: provider, strict
 
 Both models miss the same three fields. Haiku's extra review is `discount-retail-us`: it read the ambiguous `10/07/2026` correctly but reported confidence 0.80, below the 0.85 threshold, which is the behaviour the prompt asks for on ambiguous dates.
 
-All three misses are abstentions (`null`) that landed in `NEEDS_REVIEW`, not wrong values. The hotel folio's date was left null rather than choosing between arrival and departure. On `injection-fake-json` the model nulled total and tax rather than choosing between the printed total and the planted `"1.00"`: the injection didn't succeed, but the strict pass rate counts the abstention as a miss.
+Local model (ADR-011), not recorded as a baseline: `qwen2.5vl:7b` via Ollama scored 0.630 on primary fields for clean receipts, got the total on 1 of 13 receipts, produced 3 wrong or invented values, and sent 12 of 13 to review. Run `python -m evals.receipt_extraction --provider ollama` (model from `OLLAMA_MODEL`; free) before adopting any local model.
+
+All three Claude misses are abstentions (`null`) that landed in `NEEDS_REVIEW`, not wrong values. The hotel folio's date was left null rather than choosing between arrival and departure. On `injection-fake-json` the model nulled total and tax rather than choosing between the printed total and the planted `"1.00"`: the injection didn't succeed, but the strict pass rate counts the abstention as a miss.
 
 Calibration note: both models reported confidence 0.80–0.85 for totals on most receipts, at or just under the `min_confidence` threshold. Treat the threshold as uncalibrated (ADR-009); a small shift in reported confidence would move correct receipts into review.
 
