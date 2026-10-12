@@ -148,3 +148,14 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 **Why:** A durable job table was already the stated plan (ARCHITECTURE §8) and needs no new infrastructure. Committing the claim before the call keeps lock and connection time short, and the attempt-number fence makes "at most one extraction per attempt" hold even with hung workers.
 
 **Consequences:** The queue queries are the only repository queries not scoped to one organization (the worker serves all tenants; each job carries its `organization_id`). There is no API to retry a `FAILED` job yet (`POST /receipts/{id}/process` is still design only). Polling adds up to `WORKER_POLL_INTERVAL_SECONDS` latency; revisit with `LISTEN/NOTIFY` only if that matters.
+
+---
+
+## ADR-012 — Default extraction model: Claude Haiku 5.5
+**Status:** Accepted (2026-10-12). Supersedes the default model named in ADR-009.
+
+**Context:** ADR-009 defaulted to `claude-opus-5-5`, the most capable model. Per-receipt cost matters for an expense product, and extraction from a single receipt is a bounded task.
+
+**Decision:** Default `ANTHROPIC_MODEL` to `claude-haiku-5-5`. On the `receipts-v1` evaluation it matched Opus on every gated metric (0.963 primary-field accuracy on clean receipts, 75/78 fields, 0 wrong or hallucinated, same adversarial pass rate) at a much lower per-token price. Its review rate was slightly higher (4 vs 3 of 13), from a lower confidence on an ambiguous date that it still read correctly. Opus remains one setting away.
+
+**Consequences:** Regressions are measured against `evals/baselines/receipt-extraction-v1.claude-haiku-5-5.json`. Thirteen synthetic receipts can't show subtle quality gaps; re-evaluate before production on a larger, permissioned set, and compare human-override rates by model in the pilot (TESTING_EVALUATION §10).

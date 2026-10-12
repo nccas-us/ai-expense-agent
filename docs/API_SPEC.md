@@ -106,7 +106,7 @@ Latest schema-validated extraction (ADR-009). Same visibility as `GET /receipts/
   "confidence": {"merchant": 0.98, "transaction_date": 0.62, "total": 0.99, "tax": 0.95},
   "issues": [{"code": "LOW_CONFIDENCE", "field": "transaction_date", "details": {"confidence": 0.62, "threshold": 0.85}}],
   "provider": "anthropic",
-  "model": "claude-opus-5-5",
+  "model": "claude-haiku-5-5",
   "prompt_version": "receipt-extraction-v1",
   "validation_config_version": "extraction-validation-v1",
   "created_at": "2026-10-12T06:06:37.532528Z"

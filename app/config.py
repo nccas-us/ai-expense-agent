@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     # development and is refused in production. Only the worker reads the API key.
     ai_provider: Literal["mock", "anthropic"] = "mock"
     anthropic_api_key: SecretStr | None = None
-    anthropic_model: str = "claude-opus-5-5"
+    anthropic_model: str = "claude-haiku-5-5"
     anthropic_max_tokens: int = Field(default=4096, ge=256, le=32_000)
     anthropic_timeout_seconds: float = Field(default=120, gt=0, le=600)
     # SDK-level retries within one attempt, for brief blips. Job-level retries are separate.
