@@ -21,7 +21,8 @@ htmlcov/
 
 # Local receipt storage (may contain real PII)
 var/
-storage/
+# Anchored to the repo root: an unanchored "storage/" also matched app/integrations/storage/.
+/storage/
 
 # Editors / OS
 .vscode/
