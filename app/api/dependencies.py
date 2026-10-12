@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from typing import Annotated
 
 from fastapi import Depends, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
@@ -41,15 +42,20 @@ def get_authenticator(request: Request) -> Authenticator:
     return authenticator
 
 
+# Declares the bearer scheme in OpenAPI so /docs offers "Authorize". auto_error=False keeps
+# missing/malformed headers on our own 401 envelope instead of FastAPI's default 403.
+_bearer_scheme = HTTPBearer(
+    auto_error=False,
+    description="Development: a token from DEV_AUTH_TOKENS, e.g. dev-employee-token (ADR-007).",
+)
+
+
 def get_principal(
-    request: Request, authenticator: Annotated[Authenticator, Depends(get_authenticator)]
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    authenticator: Annotated[Authenticator, Depends(get_authenticator)],
 ) -> Principal:
-    scheme, _, token = request.headers.get("Authorization", "").partition(" ")
-    principal = (
-        authenticator.authenticate(token.strip())
-        if scheme.lower() == "bearer" and token.strip()
-        else None
-    )
+    token = credentials.credentials.strip() if credentials is not None else ""
+    principal = authenticator.authenticate(token) if token else None
     if principal is None:
         # One message for missing, malformed and unknown tokens: don't help token guessing.
         raise AuthenticationRequired("Valid bearer token required.")

@@ -1,0 +1,20 @@
+from fastapi.testclient import TestClient
+
+
+def test_bearer_scheme_is_declared_so_docs_can_authorize(client: TestClient) -> None:
+    spec = client.get("/openapi.json").json()
+    schemes = spec["components"]["securitySchemes"]
+    [(name, scheme)] = schemes.items()
+    assert scheme["type"] == "http"
+    assert scheme["scheme"] == "bearer"
+
+    secured = {
+        (path, method)
+        for path, operations in spec["paths"].items()
+        for method, operation in operations.items()
+        if {name: []} in operation.get("security", [])
+    }
+    assert ("/api/v1/receipts", "post") in secured
+    assert ("/api/v1/receipts/{receipt_id}/extraction", "get") in secured
+    # Health probes stay unauthenticated.
+    assert not {p for p, _ in secured} & {"/api/v1/health", "/api/v1/ready"}
