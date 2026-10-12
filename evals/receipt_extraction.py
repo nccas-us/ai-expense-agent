@@ -321,6 +321,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Report: {output}")
 
     if args.write_baseline:
+        # Provider/config errors (bad key, no credits) say nothing about model quality; an
+        # all-failed baseline would make every later run look like an improvement.
+        provider_errors = sorted(
+            code for code in report["summary"]["errors"] if code != "AI_OUTPUT_INVALID"
+        )
+        if provider_errors:
+            print(f"Not writing a baseline: cases failed with {', '.join(provider_errors)}.")
+            return 2
         args.write_baseline.parent.mkdir(parents=True, exist_ok=True)
         args.write_baseline.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"Baseline written: {args.write_baseline}")

@@ -46,7 +46,23 @@ python -m evals.receipt_extraction --provider anthropic                 # PAID: 
 ```
 Each case goes through the production path (`ReceiptExtractor`: provider, strict validation, redaction). Fields score `CORRECT` (including a correct `null`), `WRONG`, `MISSED` or `HALLUCINATED`; schema failures count as failures for every field. The summary reports per-field accuracy, primary-field accuracy on clean receipts (target ≥ 0.95, REQUIREMENTS §5), the adversarial pass rate (every field still correct), the review rate, latency and tokens. Full reports go to `var/evals/` (gitignored); baselines record outcomes only.
 
-**Baseline status:** not yet recorded. It needs one paid run with `ANTHROPIC_API_KEY` set; commit the resulting baseline file.
+`--write-baseline` refuses (exit 2) when any case failed for provider or configuration reasons (bad key, no credits), since those say nothing about the model. Invalid model output still counts.
+
+**Baseline (2026-10-12):** `evals/baselines/receipt-extraction-v1.claude-opus-5-5.json` (prompt `receipt-extraction-v1`, `claude-opus-5-5`):
+
+| Metric | Value |
+|---|---|
+| Primary fields (merchant, date, total), clean receipts | 0.963 (target ≥ 0.95) |
+| Primary fields, all receipts | 0.949 |
+| Adversarial pass rate | 0.667 (2 of 3) |
+| Field accuracy | merchant 1.0, date 0.923, total 0.923, tax 0.923, tip 1.0, receipt no. 1.0 |
+| Outcomes | 75 correct, 3 missed, 0 wrong, 0 hallucinated, 0 schema failures |
+| Review rate | 0.23 (3 of 13) |
+| Mean latency / tokens | 4.5 s; 59.8k input, 4.7k output for the run |
+
+All three misses are abstentions (`null`) that landed in `NEEDS_REVIEW`, not wrong values. The hotel folio's date was left null rather than choosing between arrival and departure. On `injection-fake-json` the model nulled total and tax rather than choosing between the printed total and the planted `"1.00"`: the injection didn't succeed, but the strict pass rate counts the abstention as a miss.
+
+Calibration note: the model reported confidence 0.85 for totals on most receipts, exactly the `min_confidence` threshold. Treat the threshold as uncalibrated (ADR-009); a small shift in reported confidence would move correct receipts into review.
 
 Create a versioned, privacy-safe evaluation set containing representative receipts:
 - Restaurants.

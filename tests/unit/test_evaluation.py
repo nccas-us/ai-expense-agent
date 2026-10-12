@@ -181,3 +181,35 @@ def _wire(case: EvalCase, **overrides: Any) -> dict[str, Any]:
     output.update(payment_hint=None, line_items=[], confidence=dict.fromkeys(FIELDS, 0.99))
     output.update(overrides)
     return output
+
+
+def test_cli_refuses_baseline_when_provider_calls_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.domain.errors import AIProviderError
+    from evals import receipt_extraction
+
+    monkeypatch.setattr(
+        receipt_extraction,
+        "build_provider",
+        lambda name, cases: ScriptedProvider([AIProviderError("invalid x-api-key")]),
+    )
+    baseline = tmp_path / "baseline.json"
+    args = ["--provider", "anthropic", "--output", str(tmp_path / "r.json")]
+    assert main([*args, "--write-baseline", str(baseline)]) == 2
+    assert not baseline.exists()
+
+
+def test_invalid_model_output_still_counts_toward_a_baseline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Schema failures are model quality, so they belong in the baseline.
+    from evals import receipt_extraction
+
+    monkeypatch.setattr(
+        receipt_extraction, "build_provider", lambda name, cases: ScriptedProvider(["not json"])
+    )
+    baseline = tmp_path / "baseline.json"
+    args = ["--provider", "anthropic", "--output", str(tmp_path / "r.json")]
+    assert main([*args, "--write-baseline", str(baseline)]) == 0
+    assert baseline.exists()

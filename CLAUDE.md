@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Current Repository State
-**Phases 0–2 are implemented (2026-10-12).** Phase 2 still needs its real-model evaluation baseline recorded (one paid run, see Commands). Next: Phase 3, expense drafts and categorization. What exists today:
+**Phases 0–2 are complete (2026-10-12).** The real-model evaluation baseline is in `evals/baselines/`; compare against it (`--baseline`) after any prompt, schema or model change. Next: Phase 3, expense drafts and categorization. What exists today:
 - `app/main.py`: the `create_app(settings)` factory. Settings, DB engine, session factory, storage and authenticator live on `app.state` (no module globals); dependencies in `app/api/dependencies.py` read from there.
 - Endpoints: `/health`, `/ready`, `POST /receipts`, `GET /receipts/{id}`, `GET /receipts/{id}/extraction`, `GET /processing-jobs/{id}`, all under `/api/v1`. `docs/API_SPEC.md` marks what's implemented and lists the error codes.
 - How a request flows: route (`app/api/routes/`) -> service (`app/services/receipts.py`, which owns the transaction and commits) -> repositories (`app/persistence/repositories/`, every query takes `organization_id`). Routes contain no business logic.
