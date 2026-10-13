@@ -1,32 +1,45 @@
-"""Receipt extraction worker: `python -m app.worker` (poll forever) or `--once` (drain due jobs,
-then exit). Run as a separate process from the API; several workers may run concurrently."""
+"""Background worker: `python -m app.worker` (poll forever) or `--once` (drain due jobs, then
+exit). Runs receipt extraction (ADR-010) and AI expense categorization (ADR-013) jobs. Run as a
+separate process from the API; several workers may run concurrently."""
 
 import argparse
 import logging
 import signal
 import threading
+from collections.abc import Sequence
 from types import FrameType
+from typing import Protocol
 
+from app.ai.categorizer import ExpenseCategorizer
 from app.ai.extractor import ReceiptExtractor
-from app.ai.providers.factory import build_receipt_extraction_provider
+from app.ai.providers.factory import build_ai_provider
 from app.config import Settings
+from app.domain.expenses.categories import DEFAULT_CATEGORIZATION
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_db_engine, create_session_factory
-from app.services.extraction import ExtractionJobPolicy, ReceiptExtractionJobRunner
+from app.services.categorization import CategorizationJobPolicy, ExpenseCategorizationJobRunner
+from app.services.extraction import ExtractionJobPolicy, JobRunResult, ReceiptExtractionJobRunner
 
 logger = logging.getLogger("app.worker")
 
 
-def build_runner(settings: Settings) -> ReceiptExtractionJobRunner:
+class JobRunner(Protocol):
+    def run_next(self) -> JobRunResult | None: ...
+
+
+def build_runners(settings: Settings) -> list[JobRunner]:
     engine = create_db_engine(
         settings.database_url.get_secret_value(),
         connect_timeout_seconds=settings.database_connect_timeout_seconds,
     )
-    return ReceiptExtractionJobRunner(
-        session_factory=create_session_factory(engine),
+    session_factory = create_session_factory(engine)
+    provider = build_ai_provider(settings)
+    # Both job types share the AI job settings: same provider, same timeouts.
+    extraction = ReceiptExtractionJobRunner(
+        session_factory=session_factory,
         storage=LocalFileStorage(settings.storage_local_root),
-        extractor=ReceiptExtractor(build_receipt_extraction_provider(settings)),
+        extractor=ReceiptExtractor(provider),
         policy=ExtractionJobPolicy(
             max_attempts=settings.extraction_max_attempts,
             retry_base_seconds=settings.extraction_retry_base_seconds,
@@ -34,12 +47,33 @@ def build_runner(settings: Settings) -> ReceiptExtractionJobRunner:
             validation=DEFAULT_EXTRACTION_VALIDATION,
         ),
     )
+    categorization = ExpenseCategorizationJobRunner(
+        session_factory=session_factory,
+        categorizer=ExpenseCategorizer(provider),
+        policy=CategorizationJobPolicy(
+            max_attempts=settings.extraction_max_attempts,
+            retry_base_seconds=settings.extraction_retry_base_seconds,
+            lease_seconds=settings.extraction_lease_seconds,
+            config=DEFAULT_CATEGORIZATION,
+        ),
+    )
+    # Extraction first: a successful extraction may enqueue a categorization job.
+    return [extraction, categorization]
 
 
-def drain(runner: ReceiptExtractionJobRunner, stop: threading.Event) -> int:
+def drain(runners: Sequence[JobRunner], stop: threading.Event) -> int:
+    """Run due jobs of every type until none is due (or a stop is requested)."""
     processed = 0
-    while not stop.is_set() and runner.run_next() is not None:
-        processed += 1
+    while not stop.is_set():
+        progressed = False
+        for runner in runners:
+            if stop.is_set():
+                break
+            if runner.run_next() is not None:
+                processed += 1
+                progressed = True
+        if not progressed:
+            break
     return processed
 
 
@@ -50,8 +84,8 @@ def main(argv: list[str] | None = None) -> int:
 
     settings = Settings()
     logging.basicConfig(level=settings.log_level)
-    runner = build_runner(settings)
-    logger.info("Extraction worker started (provider: %s)", settings.ai_provider)
+    runners = build_runners(settings)
+    logger.info("Worker started (provider: %s)", settings.ai_provider)
 
     stop = threading.Event()
 
@@ -64,11 +98,11 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _request_stop)
 
     if args.once:
-        logger.info("Processed %d job(s)", drain(runner, stop))
+        logger.info("Processed %d job(s)", drain(runners, stop))
         return 0
     while not stop.is_set():
         try:
-            drain(runner, stop)
+            drain(runners, stop)
         except Exception:
             # Database or storage outage: the claimed job (if any) stays RUNNING and is
             # reclaimed after its lease. Keep polling rather than crash-looping.

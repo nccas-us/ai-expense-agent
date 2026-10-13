@@ -10,10 +10,14 @@ import anthropic
 import httpx2
 import pytest
 
+from app.ai.prompts.expense_categorization import (
+    CategorizationInput,
+    build_categorization_prompt,
+)
 from app.ai.prompts.receipt_extraction import RECEIPT_EXTRACTION_PROMPT
 from app.ai.providers.base import ReceiptDocument
 from app.ai.providers.claude import MAX_IMAGE_BASE64_BYTES, ClaudeReceiptProvider
-from app.ai.providers.factory import build_receipt_extraction_provider
+from app.ai.providers.factory import build_ai_provider
 from app.ai.providers.mock import MockReceiptProvider
 from app.config import Settings
 from app.domain.errors import (
@@ -22,6 +26,7 @@ from app.domain.errors import (
     AIProviderUnavailable,
     ReceiptNotProcessable,
 )
+from app.domain.expenses.categories import CategoryOption
 from app.domain.receipts.file_types import ReceiptFileType
 from tests.fixtures import receipt_files
 from tests.fixtures.ai import valid_output
@@ -185,15 +190,13 @@ class TestProviderFactory:
     DB_URL = "postgresql+psycopg://user:pw@localhost:55432/expense"
 
     def test_mock_by_default(self) -> None:
-        provider = build_receipt_extraction_provider(
-            Settings(_env_file=None, database_url=self.DB_URL)
-        )
+        provider = build_ai_provider(Settings(_env_file=None, database_url=self.DB_URL))
         assert isinstance(provider, MockReceiptProvider)
 
     def test_anthropic_requires_api_key(self) -> None:
         settings = Settings(_env_file=None, database_url=self.DB_URL, ai_provider="anthropic")
         with pytest.raises(ValueError, match="ANTHROPIC_API_KEY"):
-            build_receipt_extraction_provider(settings)
+            build_ai_provider(settings)
 
     def test_anthropic_with_key_uses_configured_model(self) -> None:
         settings = Settings(
@@ -203,6 +206,44 @@ class TestProviderFactory:
             anthropic_api_key="sk-test",
             anthropic_model=MODEL,
         )
-        provider = build_receipt_extraction_provider(settings)
+        provider = build_ai_provider(settings)
         assert isinstance(provider, ClaudeReceiptProvider)
         assert (provider.name, provider.model) == ("anthropic", MODEL)
+
+
+class TestCategorization:
+    PROMPT = build_categorization_prompt(
+        CategorizationInput(
+            merchant="Acme Bistro",
+            line_item_descriptions=("Pasta",),
+            categories=(CategoryOption("MEALS", "Meals", None),),
+        )
+    )
+    RAW = json.dumps({"category_code": "MEALS", "confidence": 0.9, "rationale": "Restaurant."})
+
+    def test_sends_text_only_request_with_per_request_schema(self) -> None:
+        provider, recorder = _provider(_respond(_message(self.RAW)))
+
+        output = provider.categorize_expense(self.PROMPT)
+
+        assert output.raw_json == self.RAW
+        assert output.metadata.request_id == "req_abc"
+        body = recorder.body
+        assert set(body) == {"model", "max_tokens", "system", "messages", "output_config"}
+        assert body["system"] == self.PROMPT.system
+        assert body["output_config"]["format"]["schema"] == anthropic.transform_schema(
+            self.PROMPT.output_schema
+        )
+        [message] = body["messages"]
+        assert message["content"] == [{"type": "text", "text": self.PROMPT.user_text}]
+
+    def test_shares_the_extraction_error_contract(self) -> None:
+        provider, _ = _provider(_respond(_message(self.RAW, stop_reason="max_tokens")))
+        with pytest.raises(AIOutputInvalid):
+            provider.categorize_expense(self.PROMPT)
+        provider, _ = _provider(_respond({"type": "error"}, status=529))
+        with pytest.raises(AIProviderUnavailable):
+            provider.categorize_expense(self.PROMPT)
+        provider, _ = _provider(_respond({"type": "error"}, status=400))
+        with pytest.raises(AIProviderError):
+            provider.categorize_expense(self.PROMPT)

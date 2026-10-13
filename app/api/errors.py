@@ -10,11 +10,14 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.domain.errors import (
     AuthenticationRequired,
     AuthorizationError,
+    CategoryCodeExists,
     DomainError,
     EmptyReceipt,
     ExtractionNotAvailable,
     IdempotencyKeyReused,
+    InvalidCategory,
     InvalidInput,
+    MerchantMappingExists,
     NotFound,
     ReceiptTooLarge,
     StorageUnavailable,
@@ -24,6 +27,7 @@ from app.domain.errors import (
 _STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidInput: status.HTTP_422_UNPROCESSABLE_CONTENT,
     EmptyReceipt: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    InvalidCategory: status.HTTP_422_UNPROCESSABLE_CONTENT,
     AuthenticationRequired: status.HTTP_401_UNAUTHORIZED,
     AuthorizationError: status.HTTP_403_FORBIDDEN,
     NotFound: status.HTTP_404_NOT_FOUND,
@@ -31,6 +35,8 @@ _STATUS_BY_ERROR: dict[type[DomainError], int] = {
     UnsupportedReceiptType: status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
     ReceiptTooLarge: status.HTTP_413_CONTENT_TOO_LARGE,
     IdempotencyKeyReused: status.HTTP_409_CONFLICT,
+    CategoryCodeExists: status.HTTP_409_CONFLICT,
+    MerchantMappingExists: status.HTTP_409_CONFLICT,
     StorageUnavailable: status.HTTP_503_SERVICE_UNAVAILABLE,
 }
 

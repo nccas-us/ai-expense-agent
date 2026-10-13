@@ -37,9 +37,12 @@ Error codes in use:
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
 | 404 | `EXTRACTION_NOT_AVAILABLE` | Receipt is visible to the caller but has no extraction yet (`details.processing_status`) |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | Same `Idempotency-Key`, different request body |
+| 409 | `CATEGORY_CODE_EXISTS` | Category code already used in the organization (`details.category_id`) |
+| 409 | `MERCHANT_MAPPING_EXISTS` | Merchant already mapped, after normalization (`details.mapping_id`) |
 | 413 | `RECEIPT_TOO_LARGE` | Upload over `MAX_UPLOAD_BYTES` (`details.max_bytes`) |
 | 415 | `UNSUPPORTED_RECEIPT_TYPE` | Not JPEG/PNG/PDF by magic bytes, or declared type/extension contradicts contents |
 | 422 | `EMPTY_RECEIPT` | Zero-byte upload |
+| 422 | `INVALID_CATEGORY` | Category is unknown in the caller's organization, or inactive |
 | 422 | `VALIDATION_ERROR` | Malformed request (missing field, bad UUID, bad header) |
 | 503 | `STORAGE_UNAVAILABLE` | Object storage write failed; nothing was persisted |
 
@@ -84,9 +87,11 @@ Visible to the owner, and to `FINANCE`, `ADMIN` and `AUDITOR` in the same organi
   "sha256": "hex",
   "upload_status": "STORED",
   "created_at": "2026-10-11T06:13:18.708150Z",
-  "processing": {"job_id": "uuid", "job_type": "RECEIPT_EXTRACTION", "status": "PENDING", "attempt_count": 0, "last_error_code": null}
+  "processing": {"job_id": "uuid", "job_type": "RECEIPT_EXTRACTION", "status": "PENDING", "attempt_count": 0, "last_error_code": null},
+  "expense_draft_id": null
 }
 ```
+`expense_draft_id` is set once extraction has succeeded; the worker creates the draft in the same transaction (ADR-013).
 
 ### GET `/receipts/{receipt_id}/extraction` (implemented)
 Latest schema-validated extraction (ADR-009). Same visibility as `GET /receipts/{id}`; others get `404 NOT_FOUND`. If the receipt is visible but extraction hasn't succeeded yet, `404 EXTRACTION_NOT_AVAILABLE` with `details.processing_status` (`PENDING`, `RUNNING`, `RETRY_WAIT` or `FAILED`).
@@ -123,7 +128,7 @@ Latest schema-validated extraction (ADR-009). Same visibility as `GET /receipts/
 Explicitly start/retry processing when allowed.
 
 ### GET `/processing-jobs/{job_id}` (implemented)
-Visible to whoever can see the job's receipt. Jobs are run by the extraction worker (ADR-010). `last_error_code` is one of `AI_PROVIDER_UNAVAILABLE`, `AI_PROVIDER_ERROR`, `AI_OUTPUT_INVALID`, `RECEIPT_NOT_PROCESSABLE`, `RECEIPT_ARTIFACT_MISSING`, `RECEIPT_INTEGRITY_MISMATCH`, `STORAGE_UNAVAILABLE`, `LEASE_EXPIRED` or `INTERNAL_ERROR`. It is set while a job waits to retry (`RETRY_WAIT`) and when it has `FAILED`, and is cleared on success.
+Visible to whoever can see the job's receipt. Jobs are run by the extraction worker (ADR-010). `last_error_code` is one of `AI_PROVIDER_UNAVAILABLE`, `AI_PROVIDER_ERROR`, `AI_OUTPUT_INVALID`, `RECEIPT_NOT_PROCESSABLE`, `RECEIPT_ARTIFACT_MISSING`, `RECEIPT_INTEGRITY_MISMATCH`, `EXPENSE_DRAFT_MISSING`, `STORAGE_UNAVAILABLE`, `LEASE_EXPIRED` or `INTERNAL_ERROR`. Only receipt jobs are reachable here; a draft's categorization job surfaces as `categorization_status` on the draft. It is set while a job waits to retry (`RETRY_WAIT`) and when it has `FAILED`, and is cleared on success.
 ```json
 {
   "job_id": "uuid",
@@ -135,22 +140,60 @@ Visible to whoever can see the job's receipt. Jobs are run by the extraction wor
 ```
 
 ## 6. Expense Drafts
-### GET `/expense-drafts/{draft_id}`
-Returns current draft, validation issues, category recommendation, duplicate candidates, policy results, and decision.
+Created by the extraction worker, one per receipt (ADR-013). Visible to whoever can see the receipt; only the owning employee can edit (other same-organization readers get `403 FORBIDDEN`).
 
-### PATCH `/expense-drafts/{draft_id}`
-Employee edits allowed fields.
+### GET `/expense-drafts/{draft_id}` (implemented)
+```json
+{
+  "draft_id": "uuid",
+  "receipt_id": "uuid",
+  "extraction_id": "uuid",
+  "employee_user_id": "uuid",
+  "status": "NEEDS_INFO",
+  "version": 2,
+  "merchant": "Acme Bistro",
+  "transaction_date": "2026-10-10",
+  "amount": {"amount": "48.27", "currency": "USD"},
+  "category_id": "uuid",
+  "category_source": "AI",
+  "business_purpose": null,
+  "project_code": null,
+  "client_name": null,
+  "field_sources": {"merchant": "EXTRACTION", "transaction_date": "EMPLOYEE", "amount": "EXTRACTION"},
+  "issues": [{"code": "MISSING_REQUIRED_FIELD", "field": "business_purpose", "details": {}}],
+  "validation_config_version": "expense-draft-validation-v1",
+  "category_recommendation": {
+    "recommendation_id": "uuid", "source": "AI", "category_id": "uuid", "confidence": 0.93,
+    "rationale": "Restaurant receipt with food items.", "applied": true, "draft_version": 1,
+    "provider": "anthropic", "model": "claude-haiku-5-5", "prompt_version": "expense-categorization-v1",
+    "created_at": "..."
+  },
+  "categorization_status": "SUCCEEDED",
+  "created_at": "...",
+  "updated_at": "..."
+}
+```
+- `status` is `READY` when `issues` is empty, else `NEEDS_INFO`. Required: merchant, date, amount, category, business purpose.
+- Issue codes: `MISSING_REQUIRED_FIELD`, `NON_POSITIVE_AMOUNT`, `DATE_IN_FUTURE`, `DATE_IMPLAUSIBLE`, plus extraction warnings carried until the employee confirms the field: `LOW_CONFIDENCE`, `CURRENCY_MISMATCH`, `AMOUNTS_EXCEED_TOTAL`, `NEGATIVE_AMOUNT` (`details.extraction_field` names the extracted field; tax and tip map to `amount`).
+- `category_source`: `MERCHANT_MAPPING` (deterministic), `AI` (recommendation at confidence ≥ 0.85, applied because the draft had no category), or `EMPLOYEE`. `category_recommendation` is the latest recommendation, applied or not; an unapplied one can be accepted by PATCHing its `category_id`.
+- `categorization_status` is the AI categorization job's status, or `null` if none was needed (mapping matched, no categories configured).
 
-Example:
+### PATCH `/expense-drafts/{draft_id}` (implemented)
+Only the fields present change; `null` clears a field. Unknown fields (including `status`, `version`) are `422`.
 ```json
 {
   "business_purpose": "Customer implementation workshop",
   "category_id": "uuid",
-  "project_code": "CLIENT-101"
+  "project_code": "CLIENT-101",
+  "transaction_date": "2026-10-10",
+  "amount": {"amount": "48.27", "currency": "USD"}
 }
 ```
-
-Changing material fields invalidates/recomputes policy and decision evidence.
+- Setting merchant, date or amount, even to its current value, marks it `EMPLOYEE` and clears the extraction's warnings for it. Values are still checked (positive amount, plausible date).
+- `amount` is a decimal string (max 12 integer digits, 4 decimals) with an ISO-4217 currency; JSON numbers are rejected. Text fields are whitespace-collapsed and card-number-length digit runs are masked.
+- `category_id` must be an active category of the caller's organization (`422 INVALID_CATEGORY`). Setting it makes the category `EMPLOYEE`-sourced: the system never replaces it.
+- Changing the merchant re-runs categorization unless the employee chose the category: a matching mapping applies immediately; otherwise the AI job is re-armed and any AI or mapping category is cleared.
+- Every effective change increments `version` and writes an immutable revision; an identical retry changes nothing and returns the current draft.
 
 ### POST `/expense-drafts/{draft_id}/submit`
 Creates/submits an expense claim idempotently.
@@ -162,6 +205,30 @@ Response:
   "status": "PENDING_APPROVAL"
 }
 ```
+
+## 6a. Expense Categories (implemented)
+Organization configuration (ADR-013). Writes require `ADMIN` (others: `403`).
+
+### GET `/expense-categories`
+Every authenticated member of the organization. All categories ordered by code, including inactive ones (`active: false`), since drafts may refer to them.
+```json
+[{"category_id": "uuid", "code": "MEALS", "name": "Meals", "description": "Restaurants and cafes", "active": true, "created_at": "...", "updated_at": "..."}]
+```
+
+### POST `/expense-categories`
+`{"code": "MEALS", "name": "Meals", "description": "Restaurants and cafes"}` → `201`. `code` matches `^[A-Z][A-Z0-9_]{1,31}$` and is immutable; `description` is shown to the AI classifier. Duplicate code: `409 CATEGORY_CODE_EXISTS`.
+
+### PATCH `/expense-categories/{category_id}`
+Any of `name`, `description` (nullable), `active`. Deactivate instead of deleting. Other organizations' IDs: `404`.
+
+### GET `/merchant-category-mappings`
+`ADMIN`, `FINANCE`, `AUDITOR`. `[{"mapping_id", "merchant_key", "category_id", "created_at"}]`.
+
+### POST `/merchant-category-mappings`
+`{"merchant": "Acme Bistro, Inc.", "category_id": "uuid"}` → `201` with `merchant_key: "acme bistro inc"`. Matching is exact on the normalized key (case, punctuation and spacing ignored; no fuzzy matching). Same key again: `409 MERCHANT_MAPPING_EXISTS`. Inactive or unknown category: `422 INVALID_CATEGORY`.
+
+### DELETE `/merchant-category-mappings/{mapping_id}`
+`204`. Drafts that already used the mapping keep their category.
 
 ## 7. Claims
 ### GET `/claims/{claim_id}`

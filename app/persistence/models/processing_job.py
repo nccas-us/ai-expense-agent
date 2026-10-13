@@ -11,8 +11,7 @@ _STATUSES = ", ".join(f"'{status.value}'" for status in JobStatus)
 
 
 class ProcessingJob(Base):
-    """Durable job record (docs/ARCHITECTURE.md §8). A worker arrives in Phase 2; until then
-    jobs are created PENDING and stay there."""
+    """Durable job record (docs/ARCHITECTURE.md §8), run by `python -m app.worker` (ADR-010)."""
 
     __tablename__ = "processing_jobs"
     __table_args__ = (
@@ -35,6 +34,11 @@ class ProcessingJob(Base):
     entity_id: Mapped[uuid.UUID] = mapped_column(Uuid)
     status: Mapped[str] = mapped_column(String(16))
     attempt_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Version of the entity this run is for, when the job can be re-armed for a newer version
+    # (EXPENSE_CATEGORIZATION after a merchant change). Part of the fencing token with
+    # attempt_count, so re-arming may reset attempt_count without letting a stale run finish.
+    # Null for RECEIPT_EXTRACTION.
+    entity_version: Mapped[int | None] = mapped_column(Integer)
     available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error_code: Mapped[str | None] = mapped_column(String(64))

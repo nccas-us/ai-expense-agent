@@ -78,3 +78,17 @@ class AIOutputInvalid(DomainError):
     times. `details` never contains the output itself."""
 
     code = "AI_OUTPUT_INVALID"
+
+
+class CategoryCodeExists(DomainError):
+    code = "CATEGORY_CODE_EXISTS"
+
+
+class MerchantMappingExists(DomainError):
+    code = "MERCHANT_MAPPING_EXISTS"
+
+
+class InvalidCategory(DomainError):
+    """The category doesn't exist in the caller's organization, or is inactive."""
+
+    code = "INVALID_CATEGORY"

@@ -16,3 +16,26 @@ def can_upload_receipt(principal: Principal) -> bool:
 
 def can_view_receipt(principal: Principal, owner_user_id: uuid.UUID) -> bool:
     return principal.user_id == owner_user_id or principal.has_any_role(_ORG_WIDE_RECEIPT_READERS)
+
+
+def can_view_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+    # Same audience as the receipt the draft was made from.
+    return can_view_receipt(principal, employee_user_id)
+
+
+def can_edit_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+    """Only the employee the expense belongs to corrects it; reviewers act through approvals
+    (Phase 5), never by editing the employee's draft."""
+    return principal.user_id == employee_user_id and principal.has_role(Role.EMPLOYEE)
+
+
+def can_manage_expense_categories(principal: Principal) -> bool:
+    return principal.has_role(Role.ADMIN)
+
+
+# Category configuration (including merchant mappings) is readable by those who review it.
+_CATEGORY_CONFIGURATION_READERS = frozenset({Role.ADMIN, Role.FINANCE, Role.AUDITOR})
+
+
+def can_view_merchant_mappings(principal: Principal) -> bool:
+    return principal.has_any_role(_CATEGORY_CONFIGURATION_READERS)

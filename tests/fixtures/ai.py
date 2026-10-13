@@ -2,10 +2,11 @@
 
 import copy
 import json
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from app.ai.providers.base import (
+    ClassificationPrompt,
     ExtractionPrompt,
     ModelCallMetadata,
     ProviderOutput,
@@ -84,3 +85,45 @@ class ScriptedProvider:
             raise step
         raw = step if isinstance(step, str) else json.dumps(step)
         return ProviderOutput(raw_json=raw, metadata=metadata(self._name, self.model))
+
+
+def category_output(
+    code: str | None = "MEALS", confidence: float | None = 0.93, rationale: str | None = None
+) -> dict[str, Any]:
+    return {
+        "category_code": code,
+        "confidence": confidence,
+        "rationale": rationale or "Restaurant receipt with food items.",
+    }
+
+
+CategorizationStep = dict[str, Any] | str | Exception | Callable[[ClassificationPrompt], Any]
+
+
+class ScriptedCategorizationProvider:
+    """Like ScriptedProvider, for categorization. A callable step runs mid-call (to simulate
+    something happening while the model is working) and its return value is the step."""
+
+    def __init__(self, steps: Iterable[CategorizationStep]) -> None:
+        self._steps = list(steps)
+        if not self._steps:
+            raise ValueError("ScriptedCategorizationProvider needs at least one step.")
+        self.calls: list[ClassificationPrompt] = []
+
+    @property
+    def name(self) -> str:
+        return "scripted"
+
+    @property
+    def model(self) -> str:
+        return "scripted-model"
+
+    def categorize_expense(self, prompt: ClassificationPrompt) -> ProviderOutput:
+        self.calls.append(prompt)
+        step = self._steps[min(len(self.calls), len(self._steps)) - 1]
+        if callable(step):
+            step = step(prompt)
+        if isinstance(step, Exception):
+            raise step
+        raw = step if isinstance(step, str) else json.dumps(step)
+        return ProviderOutput(raw_json=raw, metadata=metadata("scripted", self.model))

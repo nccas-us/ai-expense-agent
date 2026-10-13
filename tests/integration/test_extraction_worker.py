@@ -19,7 +19,13 @@ from app.domain.processing.jobs import JobErrorCode, JobStatus, JobType
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_session_factory
-from app.persistence.models import AuditEvent, ProcessingJob, Receipt, ReceiptExtraction
+from app.persistence.models import (
+    AuditEvent,
+    ExpenseDraft,
+    ProcessingJob,
+    Receipt,
+    ReceiptExtraction,
+)
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
 from app.services.extraction import (
     ExtractionJobPolicy,
@@ -99,6 +105,13 @@ def job_for(engine: Engine, receipt_id: uuid.UUID) -> ProcessingJob:
         job = session.scalar(select(ProcessingJob).where(ProcessingJob.entity_id == receipt_id))
         assert job is not None
         return job
+
+
+def draft_for(engine: Engine, receipt_id: uuid.UUID) -> ExpenseDraft:
+    with Session(engine) as session:
+        draft = session.scalar(select(ExpenseDraft).where(ExpenseDraft.receipt_id == receipt_id))
+        assert draft is not None
+        return draft
 
 
 def extractions(engine: Engine) -> list[ReceiptExtraction]:
@@ -192,6 +205,7 @@ class TestSuccessfulExtraction:
             "validation_config_version": DEFAULT_EXTRACTION_VALIDATION.version,
             "status": "COMPLETE",
             "issue_codes": [],
+            "expense_draft_id": str(draft_for(db_engine, receipt_id).id),
         }
         assert "Acme" not in str(extracted.event_metadata)
 

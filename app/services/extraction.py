@@ -4,7 +4,8 @@ One attempt = three short transactions with the slow provider call outside any o
   1. claim:   lock a due job (SKIP LOCKED), mark RUNNING, attempt_count += 1, commit.
   2. extract: load and verify the artifact, call the provider, validate the output.
   3. finish:  re-lock the job only if it is still on our attempt (fencing), then write the
-              extraction + audit event and mark SUCCEEDED, or schedule a retry / mark FAILED.
+              extraction, its expense draft (Phase 3) and audit events and mark SUCCEEDED, or
+              schedule a retry / mark FAILED.
 
 A worker that dies mid-attempt leaves the job RUNNING; once its lease expires another worker
 reclaims it. Failed attempts never write partial expense state (NFR-003).
@@ -46,6 +47,7 @@ from app.persistence.repositories.audit_events import AuditEventRepository
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
 from app.persistence.repositories.receipt_extractions import ReceiptExtractionRepository
 from app.persistence.repositories.receipts import ReceiptRepository
+from app.services.expense_drafts import DraftEngine
 
 logger = logging.getLogger(__name__)
 
@@ -188,8 +190,16 @@ class ReceiptExtractionJobRunner:
             )
             if job is None:
                 return self._lease_lost(claimed)
+            receipt = ReceiptRepository(session).get(claimed.organization_id, claimed.receipt_id)
+            if receipt is None:
+                raise RuntimeError(f"Receipt {claimed.receipt_id} vanished during extraction.")
             extraction = _extraction_row(claimed, result, assessment, self._policy.validation)
             ReceiptExtractionRepository(session).add(extraction)
+            session.flush()
+            # Same transaction: an extraction never exists without its draft (Phase 3).
+            draft = DraftEngine(session).create_from_extraction(
+                extraction, receipt.owner_user_id, now
+            )
             job.status = JobStatus.SUCCEEDED.value
             job.locked_at = None
             job.last_error_code = None
@@ -214,6 +224,7 @@ class ReceiptExtractionJobRunner:
                         "validation_config_version": self._policy.validation.version,
                         "status": assessment.status.value,
                         "issue_codes": sorted({issue.code.value for issue in assessment.issues}),
+                        "expense_draft_id": str(draft.id) if draft else None,
                     },
                 )
             )

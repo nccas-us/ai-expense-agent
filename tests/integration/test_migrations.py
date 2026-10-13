@@ -7,7 +7,22 @@ from sqlalchemy import inspect, text
 from app.persistence.db import create_db_engine
 from tests.conftest import PROJECT_ROOT, alembic_config
 
-PHASE_1_TABLES = {"receipts", "processing_jobs", "audit_events"}
+APPLICATION_TABLES = {
+    "receipts",
+    "processing_jobs",
+    "audit_events",
+    "receipt_extractions",
+    "expense_categories",
+    "merchant_category_mappings",
+    "expense_drafts",
+    "expense_draft_revisions",
+    "category_recommendations",
+}
+MUTATION_GUARDS = (
+    "audit_events_reject_mutation",
+    "receipt_extractions_reject_mutation",
+    "expense_evidence_reject_mutation",
+)
 
 
 def test_migration_history_has_single_head() -> None:
@@ -25,16 +40,17 @@ def test_upgrade_head_then_downgrade_base(migrated_postgres_url: str) -> None:
         with engine.connect() as connection:
             version = connection.execute(text("SELECT version_num FROM alembic_version")).scalar()
         assert version == head
-        assert set(inspect(engine).get_table_names()) >= PHASE_1_TABLES
+        assert set(inspect(engine).get_table_names()) >= APPLICATION_TABLES
 
         command.downgrade(config, "base")
         with engine.connect() as connection:
             remaining = connection.execute(text("SELECT count(*) FROM alembic_version")).scalar()
             functions = connection.execute(
-                text("SELECT count(*) FROM pg_proc WHERE proname = 'audit_events_reject_mutation'")
+                text("SELECT count(*) FROM pg_proc WHERE proname = ANY(:names)"),
+                {"names": list(MUTATION_GUARDS)},
             ).scalar()
         assert remaining == 0
-        assert PHASE_1_TABLES.isdisjoint(inspect(engine).get_table_names())
+        assert APPLICATION_TABLES.isdisjoint(inspect(engine).get_table_names())
         assert functions == 0
     finally:
         # Other tests share this database through the session-scoped migrated fixture.

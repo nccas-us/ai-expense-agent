@@ -1,13 +1,13 @@
 import anthropic
 
-from app.ai.providers.base import ReceiptExtractionProvider
+from app.ai.providers.base import AIProvider
 from app.ai.providers.claude import ClaudeReceiptProvider
 from app.ai.providers.mock import MockReceiptProvider
 from app.ai.providers.ollama import OllamaReceiptProvider
 from app.config import Settings
 
 
-def build_receipt_extraction_provider(settings: Settings) -> ReceiptExtractionProvider:
+def build_ai_provider(settings: Settings) -> AIProvider:
     """Called by the worker only. The API process never builds a provider, so it doesn't need
     the provider credential (least privilege)."""
     if settings.ai_provider == "mock":

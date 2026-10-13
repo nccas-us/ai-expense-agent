@@ -93,6 +93,7 @@ class ReceiptResponse(BaseModel):
     upload_status: UploadStatus
     created_at: datetime
     processing: ProcessingJobResponse
+    expense_draft_id: uuid.UUID | None
 
 
 @router.post(
@@ -146,6 +147,7 @@ def get_receipt(
         upload_status=view.upload_status,
         created_at=view.created_at,
         processing=ProcessingJobResponse.from_view(view.processing),
+        expense_draft_id=view.expense_draft_id,
     )
 
 

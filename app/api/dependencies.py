@@ -14,6 +14,8 @@ from app.domain.errors import AuthenticationRequired
 from app.integrations.storage.base import ObjectStorage
 from app.security.authentication import Authenticator
 from app.security.principal import Principal
+from app.services.expense_categories import ExpenseCategoryService
+from app.services.expense_drafts import ExpenseDraftService
 from app.services.receipts import ReceiptIntakeService, ReceiptQueryService
 
 
@@ -74,3 +76,15 @@ def get_receipt_query_service(
     session: Annotated[Session, Depends(get_db_session)],
 ) -> ReceiptQueryService:
     return ReceiptQueryService(session)
+
+
+def get_expense_draft_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> ExpenseDraftService:
+    return ExpenseDraftService(session)
+
+
+def get_expense_category_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> ExpenseCategoryService:
+    return ExpenseCategoryService(session)
