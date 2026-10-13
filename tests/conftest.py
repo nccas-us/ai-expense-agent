@@ -61,6 +61,9 @@ EMPLOYEE_A2 = _identity("employee-a2", ORG_A, Role.EMPLOYEE)
 FINANCE_A = _identity("finance-a", ORG_A, Role.EMPLOYEE, Role.FINANCE)
 AUDITOR_A = _identity("auditor-a", ORG_A, Role.AUDITOR)
 APPROVER_ONLY_A = _identity("approver-a", ORG_A, Role.APPROVER)
+APPROVER_A2 = _identity("approver-a2", ORG_A, Role.APPROVER)
+# Holds both approval roles: exercises "one person can't fill two steps".
+APPROVER_FINANCE_A = _identity("approver-finance-a", ORG_A, Role.APPROVER, Role.FINANCE)
 ADMIN_A = _identity("admin-a", ORG_A, Role.ADMIN)
 ADMIN_B = _identity("admin-b", ORG_B, Role.ADMIN)
 EMPLOYEE_B = _identity("employee-b", ORG_B, Role.EMPLOYEE)
@@ -72,6 +75,8 @@ ALL_IDENTITIES = (
     FINANCE_A,
     AUDITOR_A,
     APPROVER_ONLY_A,
+    APPROVER_A2,
+    APPROVER_FINANCE_A,
     ADMIN_A,
     EMPLOYEE_B,
     FINANCE_B,
@@ -126,21 +131,37 @@ def migrated_postgres_url(postgres_url: str) -> str:
     return postgres_url
 
 
+# Every application table; TRUNCATE takes them together, so FK order doesn't matter.
+_TABLES = (
+    "notification_outbox",
+    "approval_actions",
+    "approval_requests",
+    "expense_claims",
+    "approver_assignments",
+    "duplicate_findings",
+    "policy_rule_results",
+    "expense_assessments",
+    "policy_rules",
+    "policy_sets",
+    "category_recommendations",
+    "expense_draft_revisions",
+    "expense_drafts",
+    "merchant_category_mappings",
+    "expense_categories",
+    "receipt_extractions",
+    "receipts",
+    "processing_jobs",
+    "audit_events",
+)
+
+
 @pytest.fixture
 def db_engine(migrated_postgres_url: str) -> Iterator[Engine]:
     """Engine on a migrated test database whose tables are emptied before each test."""
     engine = create_db_engine(migrated_postgres_url)
     with engine.begin() as connection:
         # TRUNCATE bypasses the append-only row triggers; acceptable for test isolation.
-        connection.execute(
-            text(
-                "TRUNCATE duplicate_findings, policy_rule_results, expense_assessments, "
-                "policy_rules, policy_sets, category_recommendations, expense_draft_revisions, "
-                "expense_drafts, "
-                "merchant_category_mappings, expense_categories, receipt_extractions, receipts, "
-                "processing_jobs, audit_events"
-            )
-        )
+        connection.execute(text(f"TRUNCATE {', '.join(_TABLES)}"))
     try:
         yield engine
     finally:

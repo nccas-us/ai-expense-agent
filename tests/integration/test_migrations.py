@@ -22,6 +22,11 @@ APPLICATION_TABLES = {
     "expense_assessments",
     "policy_rule_results",
     "duplicate_findings",
+    "approver_assignments",
+    "expense_claims",
+    "approval_requests",
+    "approval_actions",
+    "notification_outbox",
 }
 MUTATION_GUARDS = (
     "audit_events_reject_mutation",

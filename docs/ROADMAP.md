@@ -88,6 +88,8 @@ Exit criteria:
 - Confirmed policy failures cannot be overridden by the LLM.
 
 ## Phase 5 — Claims and Human Approval
+**Status:** Implemented (2026-10-13), see ADR-015. No claim is auto-approved; routing is manager plus finance when policy requires it (no department rules yet); the only notifier logs.
+
 Goal: complete controlled expense workflow.
 
 Deliverables:

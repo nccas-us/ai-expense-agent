@@ -40,6 +40,14 @@ class ExpenseAssessmentRepository:
         self._session.flush()  # children reference the assessment
         self._session.add_all([*results, *findings])
 
+    def get(self, organization_id: uuid.UUID, assessment_id: uuid.UUID) -> ExpenseAssessment | None:
+        return self._session.scalar(
+            select(ExpenseAssessment).where(
+                ExpenseAssessment.organization_id == organization_id,
+                ExpenseAssessment.id == assessment_id,
+            )
+        )
+
     def latest(self, organization_id: uuid.UUID, draft_id: uuid.UUID) -> ExpenseAssessment | None:
         return self._session.scalar(
             select(ExpenseAssessment)

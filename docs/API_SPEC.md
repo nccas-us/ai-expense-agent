@@ -35,6 +35,8 @@ Error codes in use:
 | 401 | `AUTHENTICATION_REQUIRED` | Missing, malformed or unknown bearer token |
 | 403 | `FORBIDDEN` | Role can never perform the action |
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
+| 409 | `DRAFT_LOCKED` | Draft's claim is pending or decided (`details.claim_id`, `details.claim_status`) |
+| 409 | `INVALID_STATE_TRANSITION` | Approval step no longer pending, or the claim can't make that move (`details.status`) |
 | 404 | `ASSESSMENT_NOT_AVAILABLE` | Draft is visible to the caller but has never been assessed |
 | 404 | `EXTRACTION_NOT_AVAILABLE` | Receipt is visible to the caller but has no extraction yet (`details.processing_status`) |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | Same `Idempotency-Key`, different request body |
@@ -44,6 +46,8 @@ Error codes in use:
 | 415 | `UNSUPPORTED_RECEIPT_TYPE` | Not JPEG/PNG/PDF by magic bytes, or declared type/extension contradicts contents |
 | 422 | `EMPTY_RECEIPT` | Zero-byte upload |
 | 422 | `INVALID_CATEGORY` | Category is unknown in the caller's organization, or inactive |
+| 422 | `DRAFT_NOT_READY` | Submitting a draft that isn't `READY` (`details.issue_codes`) |
+| 422 | `APPROVER_NOT_CONFIGURED` | No approver is assigned to the employee |
 | 422 | `POLICY_SET_INVALID` | Policy set can't be activated (`details.errors`, e.g. `UNKNOWN_CATEGORY`) |
 | 422 | `VALIDATION_ERROR` | Malformed request (missing field, bad UUID, bad header) |
 | 503 | `STORAGE_UNAVAILABLE` | Object storage write failed; nothing was persisted |
@@ -235,16 +239,8 @@ The latest assessment; visible to whoever can see the draft. `404 ASSESSMENT_NOT
 - `duplicates`: earlier drafts in the organization, strongest first, at most 10. `candidate_draft_id` is `null` when the caller can't see the other draft.
 - `stale` is true when the draft's version or the active policy set changed since; assess again.
 
-### POST `/expense-drafts/{draft_id}/submit`
-Creates/submits an expense claim idempotently.
-
-Response:
-```json
-{
-  "claim_id": "uuid",
-  "status": "PENDING_APPROVAL"
-}
-```
+### POST `/expense-drafts/{draft_id}/submit` (implemented)
+Owner only (`403` for other same-organization readers). Requires a `READY` draft (`422 DRAFT_NOT_READY`, `details.issue_codes`) and an approver assigned to the employee (`422 APPROVER_NOT_CONFIGURED`). Runs a fresh assessment, copies the draft into the claim and opens the first approval step; `201` with the claim (see §7). Idempotent: a pending or decided claim is returned unchanged with `200`. After an approver's question (`NEEDS_INFO`) it resubmits (`201`, `submission_number` + 1). While the claim is pending or decided the draft can't be edited (`409 DRAFT_LOCKED`). ADR-015.
 
 ## 6a. Expense Categories (implemented)
 Organization configuration (ADR-013). Writes require `ADMIN` (others: `403`).
@@ -270,25 +266,54 @@ Any of `name`, `description` (nullable), `active`. Deactivate instead of deletin
 ### DELETE `/merchant-category-mappings/{mapping_id}`
 `204`. Drafts that already used the mapping keep their category.
 
-## 7. Claims
+## 7. Claims (implemented)
+Visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step of the claim was ever assigned to; others get `404`.
+
 ### GET `/claims/{claim_id}`
-Returns claim plus authorized review evidence.
+```json
+{
+  "claim_id": "uuid", "draft_id": "uuid", "receipt_id": "uuid", "employee_user_id": "uuid",
+  "status": "PENDING_APPROVAL",
+  "submission_number": 1, "draft_version": 3,
+  "merchant": "Acme Bistro", "transaction_date": "2026-10-10",
+  "amount": {"amount": "48.27", "currency": "USD"}, "category_id": "uuid",
+  "business_purpose": "Client lunch", "project_code": null, "client_name": null,
+  "approval_plan": ["MANAGER", "FINANCE"], "routing_config_version": "approval-routing-v1",
+  "assessment": {"assessment_id": "uuid", "decision": "REVIEW", "reason_codes": ["APPROVAL_REQUIRED"],
+                 "required_approvals": ["FINANCE"], "policy_set_id": "uuid"},
+  "approvals": [
+    {"approval_request_id": "uuid", "submission_number": 1, "sequence": 1, "level": "MANAGER",
+     "approver_user_id": "uuid", "approver_role": null, "status": "APPROVED", "assessment_id": "uuid",
+     "completed_by_user_id": "uuid", "completed_at": "...", "created_at": "...",
+     "actions": [{"action": "APPROVE", "actor_user_id": "uuid", "reason_code": null,
+                  "comment": "Within policy.", "created_at": "..."}]},
+    {"approval_request_id": "uuid", "submission_number": 1, "sequence": 2, "level": "FINANCE",
+     "approver_user_id": null, "approver_role": "FINANCE", "status": "PENDING", "actions": []}
+  ],
+  "submitted_at": "...", "decided_at": null, "created_at": "...", "updated_at": "..."
+}
+```
+- `status`: `PENDING_APPROVAL`, `NEEDS_INFO` (an approver asked a question; edit the draft and resubmit), `APPROVED`, `REJECTED` (final). Export states arrive in Phase 6.
+- `approvals` lists every step of every submission. `CANCELLED` steps were moved to a new approver.
+
+### GET `/claims/{claim_id}/assessment`
+The full assessment of the latest submission (same shape as §6 `GET .../assessment`), for everyone who can see the claim. This is how approvers see policy and duplicate evidence.
 
 ### GET `/claims`
-Filters:
-- `status`
-- `employee_user_id` (permission restricted)
-- `date_from`
-- `date_to`
-- `category_id`
-- pagination
+Query: `status`, `employee_user_id` (org-wide readers only; others get `403` for anyone but themselves), `limit` (1–100, default 50), `offset`. Newest first. `FINANCE`/`ADMIN`/`AUDITOR` see the organization's claims; everyone else sees their own (approvers use the inbox). List items omit `assessment` and `approvals` (`null`). Date and category filters are not built yet.
 
-### POST `/claims/{claim_id}/request-info`
-Authorized approver/finance requests employee clarification.
+Request-info is an approval action (§8), not a claim endpoint.
 
-## 8. Approvals
+## 8. Approvals (implemented)
+Authority comes from the step's assignment and the caller's role, never from the body: a `MANAGER` step needs the assigned user with role `APPROVER`, a `FINANCE` step needs role `FINANCE`. Nobody acts on their own claim, and one person can't approve two steps of one submission. Callers who can see the claim but lack authority get `403`; others get `404`. Each action returns the claim (§7). Repeating the action that closed a step returns the claim unchanged (`200`); any other action on a closed step is `409 INVALID_STATE_TRANSITION` (`details.status`). Comments and questions are whitespace-collapsed and card-number-length digit runs are masked. ADR-015.
+
 ### GET `/approvals/inbox`
-Returns pending approval requests for current user.
+Pending steps for the caller: assigned to them (with `APPROVER`) or to the `FINANCE` pool (with `FINANCE`), never their own claims. Oldest first, `limit` ≤ 100.
+```json
+[{"approval_request_id": "uuid", "claim_id": "uuid", "level": "MANAGER", "submission_number": 1, "sequence": 1,
+  "requested_at": "...", "employee_user_id": "uuid", "merchant": "Acme Bistro", "transaction_date": "2026-10-10",
+  "amount": {"amount": "48.27", "currency": "USD"}, "category_id": "uuid", "decision": "AUTO_PROCESS"}]
+```
 
 ### POST `/approval-requests/{approval_request_id}/approve`
 ```json
@@ -296,6 +321,8 @@ Returns pending approval requests for current user.
   "comment": "Within policy and customer-related."
 }
 ```
+
+`comment` optional (≤ 1000 chars). Opens the next step, or approves the claim after the last one.
 
 ### POST `/approval-requests/{approval_request_id}/reject`
 ```json
@@ -305,12 +332,28 @@ Returns pending approval requests for current user.
 }
 ```
 
+`reason_code` required: `NOT_BUSINESS_RELATED`, `POLICY_VIOLATION`, `DUPLICATE`, `INSUFFICIENT_DOCUMENTATION`, `OTHER`. The claim becomes `REJECTED` (final).
+
 ### POST `/approval-requests/{approval_request_id}/request-info`
 ```json
 {
   "question": "Please provide the customer/project name."
 }
 ```
+
+The claim becomes `NEEDS_INFO` and the draft editable; the employee resubmits.
+
+## 8a. Approver Assignments (implemented)
+Who approves each employee's claims. Writes `ADMIN` only; `ADMIN`, `FINANCE`, `AUDITOR` read.
+
+### GET `/approver-assignments`
+`[{"employee_user_id", "approver_user_id", "updated_by_user_id", "created_at", "updated_at", "reassigned_request_count": 0}]`
+
+### PUT `/approver-assignments/{employee_user_id}`
+`{"approver_user_id": "uuid"}`. Creates or changes the assignment; the employee's open manager steps move to the new approver (`reassigned_request_count`). Self-assignment is `422`.
+
+### DELETE `/approver-assignments/{employee_user_id}`
+`204`. Open steps stay with their approver; the employee can't submit until a new assignment exists.
 
 ## 9. Policy Administration (implemented)
 Writes, validation and activation require `ADMIN`; `ADMIN`, `FINANCE` and `AUDITOR` can read (others: `403`). Other organizations' sets are `404`. ADR-014.
@@ -357,8 +400,8 @@ Creates or returns an idempotent export job.
 Returns export status and safe external reference.
 
 ## 11. Audit
-### GET `/claims/{claim_id}/audit-events`
-Read-only, permission restricted.
+### GET `/claims/{claim_id}/audit-events` (implemented)
+`FINANCE`, `ADMIN`, `AUDITOR` (others who can see the claim: `403`). The claim's, its draft's and its receipt's events, oldest first: `[{"event_id", "action", "actor_type", "actor_id", "entity_type", "entity_id", "request_id", "metadata", "created_at"}]`. Metadata holds IDs, versions and codes only.
 
 Never expose secrets, hidden model chain-of-thought, or raw sensitive provider payloads.
 

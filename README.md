@@ -81,7 +81,7 @@ Audit trail + status
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
-Requires Python 3.12+ and Docker. Phases 0–4 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine) are implemented; see `docs/ROADMAP.md` for what comes next.
+Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) are implemented; see `docs/ROADMAP.md` for what comes next.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
@@ -116,6 +116,15 @@ curl -H "Authorization: Bearer dev-admin-token" -H "Content-Type: application/js
           "category_codes": ["MEALS"], "limits": {"USD": "75.00"}, "outcome": "WARN"}]}'      localhost:8000/api/v1/policy-sets
 curl -X POST -H "Authorization: Bearer dev-admin-token" localhost:8000/api/v1/policy-sets/<policy_set_id>/activate
 curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/expense-drafts/<draft_id>/assessments
+
+# submit for approval: the admin assigns the sample approver, the employee submits, the approver approves
+curl -X PUT -H "Authorization: Bearer dev-admin-token" -H "Content-Type: application/json" \
+     -d '{"approver_user_id": "44444444-4444-4444-8444-444444444444"}' \
+     localhost:8000/api/v1/approver-assignments/11111111-1111-4111-8111-111111111111
+curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/expense-drafts/<draft_id>/submit
+curl -H "Authorization: Bearer dev-approver-token" localhost:8000/api/v1/approvals/inbox
+curl -X POST -H "Authorization: Bearer dev-approver-token" -H "Content-Type: application/json" \
+     -d '{"comment": "Fine"}' localhost:8000/api/v1/approval-requests/<approval_request_id>/approve
 pytest
 ```
 

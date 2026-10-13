@@ -26,6 +26,8 @@ Controls:
 - Never trust role/organization/approver authority from client payload.
 - Audit denied/suspicious attempts at appropriate rate.
 
+Implemented (ADR-015): approval authority is the step's server-side assignment (an admin-set approver, or the `FINANCE` pool) plus the caller's role from the identity provider. Request bodies carry only a comment, question or rejection reason. Nobody acts on their own claim, one person can't fill two steps of one submission, and `ADMIN` grants configuration rights, not approval authority. Self-assignment as approver is refused at configuration time and by a check constraint. Not yet: auditing denied attempts.
+
 ### Prompt Injection Through Receipts
 Risk: text in uploaded receipt tries to instruct the model.
 Controls:
@@ -98,10 +100,12 @@ Initial roles:
 
 Authorization includes both role and resource relationship.
 
-Implemented (ADR-007, ADR-013, ADR-014):
+Implemented (ADR-007, ADR-013, ADR-014, ADR-015):
 - Receipts, extractions and expense drafts: the owner, plus `FINANCE`, `ADMIN` and `AUDITOR` in the same organization, can read. Only the owning employee edits a draft; other same-organization readers get `403`, everyone else `404`.
 - Expense categories: readable by the whole organization, written by `ADMIN` only. Merchant mappings: readable by `ADMIN`, `FINANCE` and `AUDITOR`, written by `ADMIN`.
 - Policy sets: readable by `ADMIN`, `FINANCE` and `AUDITOR`; created, validated and activated by `ADMIN` only. Employees see the rules that affected them through their assessments.
+- Claims: visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step of the claim was ever assigned to (they keep read access to what they decided). Only the owner submits. Audit history per claim: `FINANCE`, `ADMIN`, `AUDITOR`. Approver assignments: written by `ADMIN`, read by `ADMIN`, `FINANCE`, `AUDITOR`.
+- Approvers can't read the employee's draft, receipt or extraction; they see the claim and its assessment. Notifications carry IDs only, and the log adapter logs IDs only.
 - Assessments: run by the owning employee, `FINANCE` or `ADMIN` (they write evidence, so `AUDITOR` only reads); read by whoever can read the draft. A duplicate finding shows the other draft's ID only to callers who can read that draft, so an employee learns that a matching expense exists but not whose it is.
 
 Examples:

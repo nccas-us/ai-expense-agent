@@ -20,7 +20,7 @@ from typing import Any, Final, Literal
 from sqlalchemy.orm import Session
 
 from app.domain.audit.events import ActorType, AuditAction, EntityType
-from app.domain.errors import AuthorizationError, InvalidCategory, NotFound
+from app.domain.errors import AuthorizationError, DraftLocked, InvalidCategory, NotFound
 from app.domain.expenses.categories import (
     DEFAULT_CATEGORIZATION,
     CategorizationConfig,
@@ -28,6 +28,7 @@ from app.domain.expenses.categories import (
     RecommendationSource,
     normalize_merchant,
 )
+from app.domain.expenses.claims import ClaimStatus, draft_editable
 from app.domain.expenses.drafts import (
     DEFAULT_DRAFT_VALIDATION,
     MATERIAL_FIELDS,
@@ -54,6 +55,7 @@ from app.persistence.models import (
 )
 from app.persistence.repositories.audit_events import AuditEventRepository
 from app.persistence.repositories.expense_categories import ExpenseCategoryRepository
+from app.persistence.repositories.expense_claims import ExpenseClaimRepository
 from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
 from app.persistence.repositories.receipt_extractions import ReceiptExtractionRepository
@@ -121,6 +123,9 @@ class DraftView:
     category_recommendation: RecommendationView | None
     # Status of the AI categorization job, if one was ever needed.
     categorization_status: JobStatus | None
+    # The claim made by submitting this draft, if any (Phase 5).
+    claim_id: uuid.UUID | None
+    claim_status: ClaimStatus | None
     created_at: datetime
     updated_at: datetime
 
@@ -469,6 +474,7 @@ class ExpenseDraftService:
         self._drafts = ExpenseDraftRepository(session)
         self._categories = ExpenseCategoryRepository(session)
         self._jobs = ProcessingJobRepository(session)
+        self._claims = ExpenseClaimRepository(session)
         self._engine = DraftEngine(session)
 
     def get(self, principal: Principal, draft_id: uuid.UUID) -> DraftView:
@@ -488,6 +494,13 @@ class ExpenseDraftService:
         draft = self._visible_draft(principal, draft_id, for_update=True)
         if not can_edit_expense_draft(principal, draft.employee_user_id):
             raise AuthorizationError("Only the employee who owns the draft can edit it.")
+        claim = self._claims.get_for_draft(draft.organization_id, draft.id)
+        if claim is not None and not draft_editable(ClaimStatus(claim.status)):
+            # The claim's copy is what approvers are deciding on; edits wait for a question.
+            raise DraftLocked(
+                "The draft was submitted and can't be changed now.",
+                details={"claim_id": str(claim.id), "claim_status": claim.status},
+            )
 
         changed: set[DraftField] = set()
         merchant_value_changed = False
@@ -597,6 +610,7 @@ class ExpenseDraftService:
         job = self._jobs.get_for_entity(
             draft.organization_id, JobType.EXPENSE_CATEGORIZATION, draft.id
         )
+        claim = self._claims.get_for_draft(draft.organization_id, draft.id)
         return DraftView(
             draft_id=draft.id,
             receipt_id=draft.receipt_id,
@@ -621,6 +635,8 @@ class ExpenseDraftService:
             if recommendation
             else None,
             categorization_status=JobStatus(job.status) if job else None,
+            claim_id=claim.id if claim else None,
+            claim_status=ClaimStatus(claim.status) if claim else None,
             created_at=draft.created_at,
             updated_at=draft.updated_at,
         )

@@ -128,6 +128,14 @@ def _evidence(row: DraftDuplicateRow) -> DuplicateEvidence:
     )
 
 
+@dataclass(frozen=True)
+class RecordedAssessment:
+    assessment: ExpenseAssessment
+    policy_set: PolicySet | None
+    results: list[PolicyRuleResult]
+    findings: list[DuplicateFinding]
+
+
 class ExpenseAssessmentService:
     def __init__(
         self,
@@ -156,6 +164,28 @@ class ExpenseAssessmentService:
         draft = self._visible_draft(principal, draft_id)
         if not can_assess_expense_draft(principal, draft.employee_user_id):
             raise AuthorizationError("Only the owner, finance or admin can assess a draft.")
+        recorded = self.record(principal, draft, request_id=request_id, now=now)
+        self._session.commit()
+        return self._view(
+            principal,
+            draft,
+            recorded.assessment,
+            recorded.policy_set,
+            recorded.results,
+            recorded.findings,
+        )
+
+    def record(
+        self,
+        principal: Principal,
+        draft: ExpenseDraft,
+        *,
+        request_id: str | None,
+        now: datetime,
+    ) -> RecordedAssessment:
+        """Assess `draft` inside the caller's transaction (no commit, no authorization check:
+        the caller has done both). Used by submission so the claim and its assessment commit
+        together."""
         org = draft.organization_id
         today = now.date()
 
@@ -269,8 +299,29 @@ class ExpenseAssessmentService:
                 },
             )
         )
-        self._session.commit()
-        return self._view(principal, draft, assessment, policy_set, results, findings)
+        return RecordedAssessment(assessment, policy_set, results, findings)
+
+    def view(
+        self, principal: Principal, draft_id: uuid.UUID, assessment_id: uuid.UUID
+    ) -> AssessmentView:
+        """A specific assessment. No draft-level check: the caller (claims) authorized access
+        to it. Duplicate candidates are still shown only if the caller can see them."""
+        org = principal.organization_id
+        draft = self._drafts.get(org, draft_id)
+        assessment = self._assessments.get(org, assessment_id)
+        if draft is None or assessment is None or assessment.draft_id != draft.id:
+            raise NotFound("Assessment not found.")
+        policy_set = (
+            self._sets.get(org, assessment.policy_set_id) if assessment.policy_set_id else None
+        )
+        return self._view(
+            principal,
+            draft,
+            assessment,
+            policy_set,
+            self._assessments.results(org, assessment.id),
+            self._assessments.findings(org, assessment.id),
+        )
 
     def latest(self, principal: Principal, draft_id: uuid.UUID) -> AssessmentView:
         draft = self._visible_draft(principal, draft_id)

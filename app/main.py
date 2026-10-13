@@ -7,8 +7,10 @@ from fastapi import FastAPI
 from app.api.errors import install_error_handlers
 from app.api.middleware import request_id_middleware
 from app.api.routes import (
+    approvals,
     expense_assessments,
     expense_categories,
+    expense_claims,
     expense_drafts,
     health,
     policy_sets,
@@ -54,4 +56,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(expense_assessments.router, prefix=API_PREFIX)
     app.include_router(expense_categories.router, prefix=API_PREFIX)
     app.include_router(policy_sets.router, prefix=API_PREFIX)
+    app.include_router(expense_claims.router, prefix=API_PREFIX)
+    app.include_router(approvals.router, prefix=API_PREFIX)
     return app

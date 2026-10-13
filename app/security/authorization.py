@@ -60,3 +60,51 @@ def can_assess_expense_draft(principal: Principal, employee_user_id: uuid.UUID) 
     return can_edit_expense_draft(principal, employee_user_id) or principal.has_any_role(
         _ORG_WIDE_ASSESSORS
     )
+
+
+def can_manage_approver_assignments(principal: Principal) -> bool:
+    return principal.has_role(Role.ADMIN)
+
+
+def can_view_approver_assignments(principal: Principal) -> bool:
+    return principal.has_any_role(_CATEGORY_CONFIGURATION_READERS)
+
+
+def can_submit_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+    return can_edit_expense_draft(principal, employee_user_id)
+
+
+def can_view_claims_org_wide(principal: Principal) -> bool:
+    return principal.has_any_role(_ORG_WIDE_RECEIPT_READERS)
+
+
+def can_view_claim(
+    principal: Principal, employee_user_id: uuid.UUID, assigned_approver: bool
+) -> bool:
+    """The owner, org-wide readers, and anyone a step of the claim was ever assigned to (they
+    keep read access to what they decided on)."""
+    return (
+        principal.user_id == employee_user_id
+        or can_view_claims_org_wide(principal)
+        or assigned_approver
+    )
+
+
+def can_act_on_approval(
+    principal: Principal,
+    *,
+    employee_user_id: uuid.UUID,
+    approver_user_id: uuid.UUID | None,
+    approver_role: str | None,
+) -> bool:
+    """Approval authority comes from the assignment on the request plus the caller's role,
+    never from the request payload. Nobody acts on their own claim (segregation of duties)."""
+    if principal.user_id == employee_user_id:
+        return False
+    if approver_user_id is not None:
+        return principal.user_id == approver_user_id and principal.has_role(Role.APPROVER)
+    return approver_role == Role.FINANCE.value and principal.has_role(Role.FINANCE)
+
+
+def can_view_claim_audit(principal: Principal) -> bool:
+    return can_view_claims_org_wide(principal)

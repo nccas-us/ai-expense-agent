@@ -105,3 +105,26 @@ class AssessmentNotAvailable(DomainError):
     """The draft is visible to the caller but has never been assessed."""
 
     code = "ASSESSMENT_NOT_AVAILABLE"
+
+
+class DraftNotReady(DomainError):
+    """Only a READY draft can be submitted. `details.issue_codes` says what's missing."""
+
+    code = "DRAFT_NOT_READY"
+
+
+class DraftLocked(DomainError):
+    """The draft's claim is awaiting approval or decided; it can only change after an
+    approver asks for more information."""
+
+    code = "DRAFT_LOCKED"
+
+
+class ApproverNotConfigured(DomainError):
+    """No approver is assigned to the employee, so the claim can't be routed."""
+
+    code = "APPROVER_NOT_CONFIGURED"
+
+
+class InvalidStateTransition(DomainError):
+    code = "INVALID_STATE_TRANSITION"

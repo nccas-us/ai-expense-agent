@@ -14,8 +14,10 @@ from app.domain.errors import AuthenticationRequired
 from app.integrations.storage.base import ObjectStorage
 from app.security.authentication import Authenticator
 from app.security.principal import Principal
+from app.services.approver_assignments import ApproverAssignmentService
 from app.services.expense_assessments import ExpenseAssessmentService
 from app.services.expense_categories import ExpenseCategoryService
+from app.services.expense_claims import ApprovalService, ExpenseClaimService
 from app.services.expense_drafts import ExpenseDraftService
 from app.services.policy_sets import PolicySetService
 from app.services.receipts import ReceiptIntakeService, ReceiptQueryService
@@ -102,3 +104,21 @@ def get_expense_assessment_service(
     session: Annotated[Session, Depends(get_db_session)],
 ) -> ExpenseAssessmentService:
     return ExpenseAssessmentService(session)
+
+
+def get_expense_claim_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> ExpenseClaimService:
+    return ExpenseClaimService(session)
+
+
+def get_approval_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> ApprovalService:
+    return ApprovalService(session)
+
+
+def get_approver_assignment_service(
+    session: Annotated[Session, Depends(get_db_session)],
+) -> ApproverAssignmentService:
+    return ApproverAssignmentService(session)

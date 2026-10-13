@@ -128,6 +128,8 @@ Approver action
   -> if approved, mark export pending
 ```
 
+As built (ADR-015): submission locks the draft and runs a fresh assessment in the same transaction as the claim, the first approval step, the audit events and the outbox notification. "Determine approvers" is the employee's admin-assigned approver, then the `FINANCE` pool when policy requires finance approval or the assessment recommends rejection; nothing is auto-approved. "Mark export pending" waits for Phase 6: approved claims stay `APPROVED`. A question from an approver moves the claim to `NEEDS_INFO` and unlocks the draft.
+
 ### ERP Export
 ```text
 APPROVED claim
@@ -182,6 +184,8 @@ EXPORTED
 
 Transitions must occur through service methods that enforce authorization and invariants.
 
+As built (ADR-015): `DRAFT`/`NEEDS_INFO`/`READY` above are draft states (`expense_drafts.status` is `NEEDS_INFO` or `READY`). Claims start at `PENDING_APPROVAL` and move to `APPROVED`, `REJECTED` (final) or back to `NEEDS_INFO` when an approver asks a question; resubmission returns them to `PENDING_APPROVAL`. Lock order across submission, approval and reassignment: draft, approver assignment, claim, approval request.
+
 ## 7. Data Storage
 ### PostgreSQL
 Canonical business records, policies, approvals, audit events, processing metadata.
@@ -202,6 +206,8 @@ Prefer a durable database-backed job record before introducing a separate messag
 Implemented (ADR-010): `python -m app.worker` claims `processing_jobs` rows with `SELECT … FOR UPDATE SKIP LOCKED`, with leases, bounded retries and attempt-number fencing.
 
 As of Phase 3 (ADR-013) the worker runs two job types: `RECEIPT_EXTRACTION`, whose success transaction also creates the expense draft and applies any merchant mapping, and `EXPENSE_CATEGORIZATION`, the AI fallback, re-armed when the employee changes the merchant. Lock order is draft row, then job row, in both the API and the worker.
+
+Phase 5 (ADR-015) adds outbox delivery: the worker takes one due `notification_outbox` row with `FOR UPDATE SKIP LOCKED`, sends it through the `Notifier` port (`app/integrations/notifications/`) while holding the lock, and marks it `SENT` or schedules a retry (bounded, exponential). Delivery is at least once.
 
 ## 9. Multi-Tenancy
 For an initial single-company/internal deployment, `organization_id` should still exist on business entities so migration to multi-tenant SaaS is possible.

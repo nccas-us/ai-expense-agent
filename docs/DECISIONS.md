@@ -232,3 +232,30 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - Dismissing or confirming a duplicate, and comparing against claims rather than drafts, arrive with Phase 5.
 - The evaluation date is UTC, so an age limit can be off by one day for employees far from UTC.
 
+---
+
+## ADR-015 — Claims, deterministic approval routing, outbox notifications
+**Status:** Accepted (2026-10-13)
+
+**Context:** Phase 5 completes the controlled workflow: submission, approval routing, an approver inbox, approve/reject/request-info, immutable action history, and a notification interface (FR-008, FR-009, FR-012). There are no users or employee-profile tables yet, so nothing says who an employee's manager is. Whether any claim may be auto-approved is an open product decision (REQUIREMENTS §6).
+
+**Decision:**
+- **Submission** (`POST /expense-drafts/{id}/submit`, owner only) requires a `READY` draft and an assigned approver. In one transaction it runs a fresh assessment (ADR-014), copies the draft's values into the claim, opens the first approval step, and writes audit events and a notification. One claim per draft (`UNIQUE draft_id`). Submitting a pending or decided claim again returns it unchanged (`200`), so retries are safe.
+- **Lifecycle.** `PENDING_APPROVAL` → `APPROVED` (last step approves), `REJECTED` (any step rejects; final), or `NEEDS_INFO` (an approver asks a question). The draft is locked (`409 DRAFT_LOCKED`) except before submission and in `NEEDS_INFO`. Resubmitting runs a new assessment, increments `submission_number` and starts the approval chain again from step 1. Transitions are validated in code (`app/domain/expenses/claims.py`).
+- **Routing** (`approval-routing-v1`). Every claim needs the employee's assigned approver (`MANAGER`). A `FINANCE` step follows when a policy rule requires finance approval, or the assessment recommends rejection. **No claim is auto-approved**: `AUTO_PROCESS` only tells the approver that the checks found nothing. Steps open one at a time (at most one `PENDING` per claim, partial unique index). Finance steps go to the `FINANCE` role pool.
+- **Approver assignments** (`PUT /approver-assignments/{employee_user_id}`, admin only) stand in for employee profiles. Self-assignment is refused. Changing an approver moves the employee's open manager steps to the new approver (the old step is `CANCELLED`), so claims don't wait on someone who left. Department-based routing is not built.
+- **Approval authority** comes from the step's assignment plus the caller's role from the identity provider. A manager step needs the assigned user and the `APPROVER` role; a finance step needs `FINANCE`. `ADMIN` alone grants none. Nobody acts on their own claim (their own claims never appear in their inbox), and one person can't fill two steps of the same submission. Unauthorized callers who can see the claim get `403`, others `404`.
+- **Actions** are immutable `approval_actions` rows (actor, action, rejection `reason_code`, comment or question with card numbers masked). Repeating the action that closed a step returns the claim (`200`); any other action on a closed step is `409 INVALID_STATE_TRANSITION`. Audit events record IDs and codes, never comments or amounts.
+- **Visibility.** Claims are visible to the owner, `FINANCE`/`ADMIN`/`AUDITOR`, and anyone a step was ever assigned to. Approvers see the evidence through `GET /claims/{id}/assessment`, since they can't read drafts. The full audit history (`GET /claims/{id}/audit-events`: claim, draft and receipt events) is for `FINANCE`/`ADMIN`/`AUDITOR`.
+- **Notifications** go to `notification_outbox` in the same transaction as the change. The worker delivers them through a `Notifier` port, holding the row lock (`SKIP LOCKED`), with bounded exponential retries; delivery is at least once. A notification holds IDs only. The only adapter, `LogNotifier`, logs the event, recipient and claim ID.
+- **Lock order:** draft → approver assignment → claim → approval request, in submission, approval and reassignment.
+
+**Why:** Keeping a human approval on every claim is the conservative default while the override rate is unknown (REQUIREMENTS §5). Authority taken from server-side assignments plus identity-provider roles, never from payloads, addresses the approval-escalation threat (SECURITY §2). The outbox makes notifications consistent with the state they describe, without a message broker.
+
+**Consequences:**
+- Assignments must exist before employees can submit (`422 APPROVER_NOT_CONFIGURED`). Removing one leaves open steps where they are.
+- An assigned approver without the `APPROVER` role can't act, and the API can't detect this; their steps wait until an admin reassigns.
+- Approvers can't download the receipt yet; receipt and extraction endpoints still follow draft visibility.
+- Approved claims stop at `APPROVED`; export (`EXPORT_PENDING`…) is Phase 6.
+- Auto-approval, department rules, delegation and escalation timeouts are not built.
+
