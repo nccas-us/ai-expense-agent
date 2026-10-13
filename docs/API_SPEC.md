@@ -256,7 +256,8 @@ Every authenticated member of the organization. All categories ordered by code, 
 `{"code": "MEALS", "name": "Meals", "description": "Restaurants and cafes"}` → `201`. `code` matches `^[A-Z][A-Z0-9_]{1,31}$` and is immutable; `description` is shown to the AI classifier. Duplicate code: `409 CATEGORY_CODE_EXISTS`.
 
 ### PATCH `/expense-categories/{category_id}`
-Any of `name`, `description` (nullable), `active`. Deactivate instead of deleting. Other organizations' IDs: `404`.
+Any of `name`, `description` (nullable), `active`, `external_mapping`. Deactivate instead of deleting. Other organizations' IDs: `404`.
+- `external_mapping` replaces the category's accounting mapping (`{}` clears it): up to 5 adapter sections of up to 10 string values, keys `^[a-z][a-z0-9_]{0,63}$`. Used by export adapters (ADR-017): `{"quickbooks": {"expense_account_id": "13"}, "erpnext": {"expense_account": "Meals - ED", "cost_center": "Main - ED"}}`. Categories in responses include `external_mapping`.
 
 ### GET `/merchant-category-mappings`
 `ADMIN`, `FINANCE`, `AUDITOR`. `[{"mapping_id", "merchant_key", "category_id", "created_at"}]`.
@@ -393,7 +394,7 @@ The set with `rules[]` (`rule_id`, `position`, `rule_code`, `rule_type`, `config
 Makes the set `ACTIVE` and retires the previously active one, in one audited transaction. Activating the active set is a no-op; a `RETIRED` set can be re-activated. `422 POLICY_SET_INVALID` (with `details.errors` as above) when validation fails.
 
 ## 10. ERP/Accounting Export (implemented)
-ADR-016. With `EXPORT_ADAPTER=mock` (development), final approval queues the export automatically and the worker sends it. With `EXPORT_ADAPTER=none`, approved claims stay `APPROVED`.
+ADR-016, ADR-017. With `EXPORT_ADAPTER` set to `mock` (development), `quickbooks` or `erpnext`, final approval queues the export automatically and the worker sends it; the real adapters post a journal entry (debit the category's mapped expense account, credit the configured liability) and `external_reference` is `JournalEntry:<Id>` (QuickBooks) or the entry name, e.g. `ACC-JV-2026-00001` (ERPNext). With `EXPORT_ADAPTER=none`, approved claims stay `APPROVED`.
 
 ### POST `/claims/{claim_id}/export`
 `FINANCE` or `ADMIN` (others who can see the claim: `403`). Queues an `APPROVED` claim or retries an `EXPORT_FAILED` one: `202` with the job, claim → `EXPORT_PENDING`. A pending or exported claim returns its job unchanged (`200`). Other states: `409 INVALID_STATE_TRANSITION`. No adapter configured: `409 EXPORT_NOT_CONFIGURED`.
@@ -406,7 +407,7 @@ ADR-016. With `EXPORT_ADAPTER=mock` (development), final approval queues the exp
 }
 ```
 - `status`: `PENDING`, `RUNNING`, `RETRY_WAIT`, `SUCCEEDED`, `FAILED`. Every attempt sends the idempotency key `expense-claim:{claim_id}`, so a retry never creates a second entry in the target.
-- `last_error_code`: `EXPORT_UNAVAILABLE` (retried), `EXPORT_REJECTED` or an adapter's own code (not retried), `LEASE_EXPIRED`, `INTERNAL_ERROR`.
+- `last_error_code`: `EXPORT_UNAVAILABLE` (retried), `EXPORT_REJECTED` or an adapter's own code, `LEASE_EXPIRED`, `INTERNAL_ERROR`. Adapter codes: retried `QBO_TIMEOUT`, `QBO_UNREACHABLE`, `QBO_HTTP_429`/`5xx`, `ERPNEXT_TIMEOUT`, `ERPNEXT_UNREACHABLE`, `ERPNEXT_HTTP_429`/`5xx`; not retried `*_ACCOUNT_NOT_MAPPED`, `*_CURRENCY_MISMATCH`, `*_AUTH_FAILED`, `QBO_AMOUNT_PRECISION`, `QBO_FAULT_<code>`, `ERPNEXT_HTTP_417`.
 
 ### GET `/export-jobs/{job_id}`
 `FINANCE`, `ADMIN`, `AUDITOR`; everyone else `404`. Same shape as above. The claim's latest export also shows as `export` on `GET /claims/{id}` (`export_job_id`, `adapter_type`, `status`, `external_reference`, `last_error_code`).

@@ -282,3 +282,27 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - An approved claim can't be reversed or re-exported after `EXPORTED`; corrections in the target system are manual.
 - Same-transaction audit events can share a timestamp, so their order within one transaction isn't guaranteed.
 
+---
+
+## ADR-017 — ERPNext and QuickBooks Online adapters: journal entries, double idempotency
+**Status:** Accepted (2026-10-13)
+
+**Context:** ADR-016 left the first real connector open. Both candidates were requested: QuickBooks Online (the user's Intuit developer sandbox) and ERPNext (run locally in Docker). Both must deduplicate by the claim's idempotency key, keep vendor fields out of the domain, and must not imply that anyone was paid (payment execution is outside the MVP).
+
+**Decision:**
+- **Document type.** Both adapters post a **journal entry**: debit the category's expense account, credit a configured liability account ("Expense Claims Payable"). That books what the company owes the employee at approval, without touching a bank account. Rejected: QuickBooks *Purchase* (implies payment from a bank or card account) and ERPNext *Expense Claim* (needs the separate HRMS app and an Employee per user). The liability account has no party type, so no employee or vendor master data is needed.
+- **Mapping.** Per category in `external_mapping_json`, one section per adapter: `{"quickbooks": {"expense_account_id": "13"}, "erpnext": {"expense_account": "Meals - ED", "cost_center": "..."}}`. Admins set it with `PATCH /expense-categories/{id}` (`external_mapping`: up to 5 adapters × 10 string keys). An unmapped category fails as `*_ACCOUNT_NOT_MAPPED` (not retried) and notifies finance.
+- **Idempotency.** QuickBooks: every create sends `requestid` = the first 40 hex characters of SHA-256(key). Intuit counts the limit of 50 *after* URL encoding, and the raw key's colon made it 52 (verified against the sandbox), so the request ID is hex only. Intuit returned the same entry for a repeated `requestid` (verified). The adapter also looks up a `DocNumber` derived from the claim ID (`EC` + 19 hex characters, within the 21-character limit) before creating. ERPNext: the key goes into the Reference Number (`cheque_no`, with `cheque_date`), and the adapter looks for a non-cancelled entry with it before creating; ERPNext has no request-level idempotency.
+- **Amounts and currency.** No currency conversion: each adapter reads the company's home currency once and refuses other currencies (`*_CURRENCY_MISMATCH`). ERPNext gets decimal strings. QuickBooks needs JSON numbers, so amounts must be whole cents whose float form reads back exactly (`QBO_AMOUNT_PRECISION` otherwise).
+- **QuickBooks auth.** OAuth 2.0 with a refresh token that Intuit may rotate on use. `TokenStore` saves the newest token before it's used; `FileTokenStore` (development) keeps it in `var/qbo/refresh_token`, seeded from `QBO_REFRESH_TOKEN`. Access tokens (about an hour) stay in memory. A 401 refreshes once and retries; `invalid_grant` is `QBO_AUTH_FAILED` (not retried: a person must reconnect the app).
+- **Errors.** Timeouts, connection errors, 429 and 5xx are retried (`ExportUnavailable`). Validation faults (QuickBooks `Fault`, Frappe 417), auth failures and 404 are not (`ExportRejected`). Only stable codes are stored (`QBO_FAULT_6000`, `ERPNEXT_HTTP_417`); response bodies can echo document values and are dropped.
+- **Verification.** Mocked-HTTP unit tests run by default. Live tests are opt-in (`QBO_LIVE=1 pytest -m quickbooks_live`, `ERPNEXT_LIVE=1 pytest -m erpnext_live`) and passed on 2026-10-13 against the user's QuickBooks sandbox and a local ERPNext v16.51 (`docker/erpnext/compose.yml` plus `bootstrap.py`). Each live test posts one balanced entry, retries, and checks that only one entry exists for the key.
+
+**Why:** A journal entry against a liability is the accounting record of an approved, unpaid reimbursement, and it's the one document both systems support without extra master data. Two idempotency layers (the target's own, where it exists, and a lookup by a reference we control) keep "one claim, one entry" even if a response is lost.
+
+**Consequences:**
+- The lookup-then-create in ERPNext leaves a small window: two attempts for the same claim running at the same moment (only possible after a lost lease) could both create. QuickBooks' `requestid` closes it there; for ERPNext, a unique custom field on Reference Number would close it.
+- `FileTokenStore` assumes one worker process exports to QuickBooks. Several workers sharing a rotating refresh token need a shared store (secret manager or database with locking).
+- Refresh tokens expire after about 100 days without use; exports then fail with `QBO_AUTH_FAILED` until someone reconnects.
+- The local ERPNext uses throwaway `Administrator`/`admin` credentials and binds to localhost only; it is for verification, not data.
+

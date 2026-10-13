@@ -36,6 +36,7 @@ class CategoryView:
     name: str
     description: str | None
     active: bool
+    external_mapping: dict[str, Any]
     created_at: datetime
     updated_at: datetime
 
@@ -111,16 +112,21 @@ class ExpenseCategoryService:
         changes: dict[str, Any],
         request_id: str | None,
     ) -> CategoryView:
-        """`changes` may hold `name`, `description` and `active` (already validated)."""
+        """`changes` may hold `name`, `description`, `active` and `external_mapping` (already
+        validated)."""
         self._require_manager(principal)
         category = self._categories.get(principal.organization_id, category_id)
         if category is None:
             raise NotFound("Expense category not found.")
-        changed = sorted(key for key, value in changes.items() if getattr(category, key) != value)
+        changed = sorted(
+            key
+            for key, value in changes.items()
+            if getattr(category, _COLUMN.get(key, key)) != value
+        )
         if not changed:
             return _category_view(category)
         for key in changed:
-            setattr(category, key, changes[key])
+            setattr(category, _COLUMN.get(key, key), changes[key])
         self._append(
             principal,
             AuditAction.EXPENSE_CATEGORY_UPDATED,
@@ -230,6 +236,10 @@ class ExpenseCategoryService:
         )
 
 
+# API field -> model attribute, where they differ.
+_COLUMN = {"external_mapping": "external_mapping_json"}
+
+
 def _code_exists(existing: ExpenseCategory) -> CategoryCodeExists:
     return CategoryCodeExists(
         "A category with this code already exists.",
@@ -251,6 +261,7 @@ def _category_view(row: ExpenseCategory) -> CategoryView:
         name=row.name,
         description=row.description,
         active=row.active,
+        external_mapping=dict(row.external_mapping_json),
         created_at=row.created_at,
         updated_at=row.updated_at,
     )

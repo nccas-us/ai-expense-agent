@@ -307,7 +307,7 @@ Export of one approved claim to one target (ADR-016). Leased and fenced like `Pr
 - `id`
 - `organization_id`
 - `claim_id` (FK)
-- `adapter_type` (e.g. `mock`)
+- `adapter_type` (`mock`, `quickbooks`, `erpnext`)
 - `idempotency_key` (`expense-claim:{claim_id}`; sent on every attempt)
 - `status` (`PENDING`, `RUNNING`, `RETRY_WAIT`, `SUCCEEDED`, `FAILED`)
 - `attempt_count`, `available_at`, `locked_at`

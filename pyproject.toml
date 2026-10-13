@@ -46,6 +46,8 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
     "postgres: requires a reachable PostgreSQL at DATABASE_URL (auto-skipped otherwise)",
+    "quickbooks_live: calls a real QuickBooks sandbox (skipped unless QBO_LIVE=1)",
+    "erpnext_live: calls a real ERPNext (skipped unless ERPNEXT_LIVE=1)",
 ]
 
 [tool.ruff]

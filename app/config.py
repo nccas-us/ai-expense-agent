@@ -64,12 +64,38 @@ class Settings(BaseSettings):
     worker_poll_interval_seconds: float = Field(default=2.0, gt=0, le=60)
 
     # Accounting/ERP export (ADR-016). "none" leaves approved claims at APPROVED; "mock"
-    # accepts everything offline and is refused in production. Read by the API (to queue
-    # exports) and the worker (to run them).
-    export_adapter: Literal["none", "mock"] = "mock"
+    # accepts everything offline and is refused in production; "erpnext" and "quickbooks" post
+    # Journal Entries (ADR-017). Read by the API (to queue exports) and the worker (to run them).
+    export_adapter: Literal["none", "mock", "erpnext", "quickbooks"] = "mock"
     export_max_attempts: int = Field(default=5, ge=1, le=20)
     export_retry_base_seconds: int = Field(default=60, ge=1, le=3600)
     export_lease_seconds: int = Field(default=300, ge=30, le=86_400)
+
+    # ERPNext (ADR-017). Only the worker reads these. The API user needs permission to read
+    # Company and to create and submit Journal Entries.
+    erpnext_url: str | None = None
+    erpnext_api_key: SecretStr | None = None
+    erpnext_api_secret: SecretStr | None = None
+    erpnext_company: str | None = None
+    # Credited with every claim: a liability account without a party type, such as
+    # "Expense Claims Payable - AC". Payable accounts would need an Employee/Supplier party.
+    erpnext_credit_account: str | None = None
+    erpnext_cost_center: str | None = None
+    erpnext_timeout_seconds: float = Field(default=30, gt=0, le=300)
+
+    # QuickBooks Online (ADR-017). Only the worker reads these. The refresh token here seeds
+    # the token store; Intuit may rotate it, and the newest one is kept at
+    # QBO_TOKEN_STORE_PATH (development; production should use a secret manager).
+    qbo_client_id: SecretStr | None = None
+    qbo_client_secret: SecretStr | None = None
+    qbo_refresh_token: SecretStr | None = None
+    qbo_realm_id: str | None = None
+    qbo_environment: Literal["sandbox", "production"] = "sandbox"
+    # Credited with every claim: an "Other Current Liability" account, e.g. Expense Claims
+    # Payable. Accounts Payable would need a vendor on every line.
+    qbo_credit_account_id: str | None = None
+    qbo_token_store_path: Path = Path("var/qbo/refresh_token")
+    qbo_timeout_seconds: float = Field(default=30, gt=0, le=300)
 
     @model_validator(mode="after")
     def _forbid_dev_auth_in_production(self) -> Self:
@@ -87,6 +113,50 @@ class Settings(BaseSettings):
     def _forbid_mock_export_in_production(self) -> Self:
         if self.app_env == "production" and self.export_adapter == "mock":
             raise ValueError("EXPORT_ADAPTER=mock must not be used when APP_ENV=production.")
+        return self
+
+    @model_validator(mode="after")
+    def _erpnext_is_configured(self) -> Self:
+        if self.export_adapter != "erpnext":
+            return self
+        missing = [
+            name.upper()
+            for name in (
+                "erpnext_url",
+                "erpnext_api_key",
+                "erpnext_api_secret",
+                "erpnext_company",
+                "erpnext_credit_account",
+            )
+            if not getattr(self, name)
+        ]
+        if missing:
+            raise ValueError(f"EXPORT_ADAPTER=erpnext needs {', '.join(missing)}.")
+        # One attempt makes up to three requests (company, lookup, create).
+        if self.export_lease_seconds <= self.erpnext_timeout_seconds * 3:
+            raise ValueError("EXPORT_LEASE_SECONDS must exceed 3 x ERPNEXT_TIMEOUT_SECONDS.")
+        return self
+
+    @model_validator(mode="after")
+    def _quickbooks_is_configured(self) -> Self:
+        if self.export_adapter != "quickbooks":
+            return self
+        missing = [
+            name.upper()
+            for name in (
+                "qbo_client_id",
+                "qbo_client_secret",
+                "qbo_refresh_token",
+                "qbo_realm_id",
+                "qbo_credit_account_id",
+            )
+            if not getattr(self, name)
+        ]
+        if missing:
+            raise ValueError(f"EXPORT_ADAPTER=quickbooks needs {', '.join(missing)}.")
+        # One attempt: token refresh, preferences, lookup, create, plus one 401 retry.
+        if self.export_lease_seconds <= self.qbo_timeout_seconds * 5:
+            raise ValueError("EXPORT_LEASE_SECONDS must exceed 5 x QBO_TIMEOUT_SECONDS.")
         return self
 
     @model_validator(mode="after")

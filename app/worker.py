@@ -69,7 +69,7 @@ def build_runners(settings: Settings) -> list[JobRunner]:
         runners.append(
             ExportJobRunner(
                 session_factory,
-                build_export_adapter(settings.export_adapter),
+                build_export_adapter(settings),
                 ExportJobPolicy(
                     max_attempts=settings.export_max_attempts,
                     retry_base_seconds=settings.export_retry_base_seconds,

@@ -134,7 +134,58 @@ class TestCategories:
         [listed] = api_client.get(CATEGORIES, headers=EMPLOYEE_A.headers).json()
         assert listed["active"] is False
 
-    @pytest.mark.parametrize("body", [{"name": None}, {"active": None}, {"code": "OTHER"}])
+    def test_admin_sets_the_accounting_mapping(
+        self, api_client: TestClient, db_engine: Engine
+    ) -> None:
+        category_id = created_id(api_client)
+        mapping = {
+            "quickbooks": {"expense_account_id": "13"},
+            "erpnext": {"expense_account": "Meals - ED"},
+        }
+        response = api_client.patch(
+            f"{CATEGORIES}/{category_id}",
+            json={"external_mapping": mapping},
+            headers=ADMIN_A.headers,
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["external_mapping"] == mapping
+        assert audit(db_engine, category_id)[-1].event_metadata["changed_fields"] == [
+            "external_mapping"
+        ]
+        cleared = api_client.patch(
+            f"{CATEGORIES}/{category_id}", json={"external_mapping": {}}, headers=ADMIN_A.headers
+        )
+        assert cleared.json()["external_mapping"] == {}
+        denied = api_client.patch(
+            f"{CATEGORIES}/{category_id}",
+            json={"external_mapping": mapping},
+            headers=FINANCE_A.headers,
+        )
+        assert denied.status_code == 403
+
+    @pytest.mark.parametrize(
+        "mapping",
+        [
+            {"QuickBooks": {"expense_account_id": "13"}},  # keys are lower-case identifiers
+            {"quickbooks": {"expense_account_id": 13}},  # values are strings
+            {"quickbooks": {"expense_account_id": ""}},
+            {"quickbooks": "13"},
+            {"quickbooks": {"a": {"nested": "x"}}},
+            {f"adapter{i}": {"k": "v"} for i in range(6)},  # at most 5 adapters
+        ],
+    )
+    def test_invalid_mapping(self, api_client: TestClient, mapping: dict[str, Any]) -> None:
+        category_id = created_id(api_client)
+        response = api_client.patch(
+            f"{CATEGORIES}/{category_id}",
+            json={"external_mapping": mapping},
+            headers=ADMIN_A.headers,
+        )
+        assert (response.status_code, error_code(response)) == (422, "VALIDATION_ERROR")
+
+    @pytest.mark.parametrize(
+        "body", [{"name": None}, {"active": None}, {"external_mapping": None}, {"code": "OTHER"}]
+    )
     def test_invalid_update(self, api_client: TestClient, body: dict[str, Any]) -> None:
         category_id = created_id(api_client)
         response = api_client.patch(

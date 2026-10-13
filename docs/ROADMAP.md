@@ -101,7 +101,7 @@ Deliverables:
 - Notification interface + mock/log adapter.
 
 ## Phase 6 — ERP/Accounting Integration
-**Status:** Partly implemented (2026-10-13), see ADR-016: canonical adapter interface, mock adapter, retryable fenced export job, idempotency key and external references. Not done: the first real adapter (ERPNext/Frappe or QuickBooks Online is still to be chosen; needs a test instance).
+**Status:** Implemented (2026-10-13), see ADR-016 and ADR-017: canonical adapter interface, mock adapter, retryable fenced export job, idempotency key and external references, plus QuickBooks Online and ERPNext adapters (journal entries), both verified against live instances with opt-in tests.
 
 Goal: export approved claims without coupling the domain to a vendor.
 
