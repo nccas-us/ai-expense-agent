@@ -20,6 +20,9 @@ def test_bearer_scheme_is_declared_so_docs_can_authorize(client: TestClient) -> 
     assert ("/api/v1/expense-categories", "post") in secured
     assert ("/api/v1/policy-sets/{policy_set_id}/activate", "post") in secured
     assert ("/api/v1/expense-drafts/{draft_id}/assessments", "post") in secured
+    assert ("/api/v1/expense-drafts/{draft_id}/submit", "post") in secured
+    assert ("/api/v1/approval-requests/{approval_request_id}/approve", "post") in secured
+    assert ("/api/v1/approver-assignments/{employee_user_id}", "put") in secured
     assert ("/api/v1/merchant-category-mappings/{mapping_id}", "delete") in secured
     # Health probes stay unauthenticated.
     assert not {p for p, _ in secured} & {"/api/v1/health", "/api/v1/ready"}

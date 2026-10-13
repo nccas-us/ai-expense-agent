@@ -8,21 +8,33 @@ from app.persistence.models.expense_assessment import (
     PolicyRuleResult,
 )
 from app.persistence.models.expense_category import ExpenseCategory, MerchantCategoryMapping
+from app.persistence.models.expense_claim import (
+    ApprovalAction,
+    ApprovalRequest,
+    ApproverAssignment,
+    ExpenseClaim,
+)
 from app.persistence.models.expense_draft import ExpenseDraft, ExpenseDraftRevision
+from app.persistence.models.notification import NotificationOutbox
 from app.persistence.models.policy_set import PolicyRule, PolicySet
 from app.persistence.models.processing_job import ProcessingJob
 from app.persistence.models.receipt import Receipt
 from app.persistence.models.receipt_extraction import ReceiptExtraction
 
 __all__ = [
+    "ApprovalAction",
+    "ApprovalRequest",
+    "ApproverAssignment",
     "AuditEvent",
     "CategoryRecommendation",
     "DuplicateFinding",
     "ExpenseAssessment",
     "ExpenseCategory",
+    "ExpenseClaim",
     "ExpenseDraft",
     "ExpenseDraftRevision",
     "MerchantCategoryMapping",
+    "NotificationOutbox",
     "PolicyRule",
     "PolicyRuleResult",
     "PolicySet",

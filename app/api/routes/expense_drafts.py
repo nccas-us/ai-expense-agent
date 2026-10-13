@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 
 from app.api.dependencies import get_expense_draft_service, get_principal
 from app.domain.expenses.categories import CategorySource, RecommendationSource
+from app.domain.expenses.claims import ClaimStatus
 from app.domain.expenses.drafts import DraftStatus
 from app.domain.money import Money, is_iso_currency
 from app.domain.processing.jobs import JobStatus
@@ -136,6 +137,8 @@ class ExpenseDraftResponse(BaseModel):
     validation_config_version: str
     category_recommendation: CategoryRecommendationResponse | None
     categorization_status: JobStatus | None
+    claim_id: uuid.UUID | None
+    claim_status: ClaimStatus | None
     created_at: datetime
     updated_at: datetime
 
@@ -165,6 +168,8 @@ class ExpenseDraftResponse(BaseModel):
             if view.category_recommendation
             else None,
             categorization_status=view.categorization_status,
+            claim_id=view.claim_id,
+            claim_status=view.claim_status,
             created_at=view.created_at,
             updated_at=view.updated_at,
         )

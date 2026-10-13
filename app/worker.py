@@ -1,6 +1,7 @@
 """Background worker: `python -m app.worker` (poll forever) or `--once` (drain due jobs, then
-exit). Runs receipt extraction (ADR-010) and AI expense categorization (ADR-013) jobs. Run as a
-separate process from the API; several workers may run concurrently."""
+exit). Runs receipt extraction (ADR-010) and AI expense categorization (ADR-013) jobs, and
+delivers notifications from the outbox (ADR-015). Run as a separate process from the API;
+several workers may run concurrently."""
 
 import argparse
 import logging
@@ -16,16 +17,18 @@ from app.ai.providers.factory import build_ai_provider
 from app.config import Settings
 from app.domain.expenses.categories import DEFAULT_CATEGORIZATION
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
+from app.integrations.notifications.log import LogNotifier
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_db_engine, create_session_factory
 from app.services.categorization import CategorizationJobPolicy, ExpenseCategorizationJobRunner
-from app.services.extraction import ExtractionJobPolicy, JobRunResult, ReceiptExtractionJobRunner
+from app.services.extraction import ExtractionJobPolicy, ReceiptExtractionJobRunner
+from app.services.notifications import NotificationDispatcher
 
 logger = logging.getLogger("app.worker")
 
 
 class JobRunner(Protocol):
-    def run_next(self) -> JobRunResult | None: ...
+    def run_next(self) -> object | None: ...
 
 
 def build_runners(settings: Settings) -> list[JobRunner]:
@@ -57,8 +60,10 @@ def build_runners(settings: Settings) -> list[JobRunner]:
             config=DEFAULT_CATEGORIZATION,
         ),
     )
+    # The only notifier so far; a real channel (email, chat) replaces it in production.
+    notifications = NotificationDispatcher(session_factory, LogNotifier())
     # Extraction first: a successful extraction may enqueue a categorization job.
-    return [extraction, categorization]
+    return [extraction, categorization, notifications]
 
 
 def drain(runners: Sequence[JobRunner], stop: threading.Event) -> int:

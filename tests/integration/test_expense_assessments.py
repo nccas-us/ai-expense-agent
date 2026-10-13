@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from httpx2 import Response
 from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
@@ -23,7 +22,7 @@ from tests.conftest import (
     TestIdentity,
 )
 from tests.fixtures.ai import category_output, valid_output
-from tests.fixtures.drafts import FakeClock, Harness
+from tests.fixtures.drafts import AssessmentHarness, FakeClock
 
 pytestmark = pytest.mark.postgres
 
@@ -45,60 +44,6 @@ MANAGER_OVER_40: dict[str, Any] = {
     "approval_level": "MANAGER",
     "limits": {"USD": "40.00"},
 }
-
-
-class AssessmentHarness(Harness):
-    def setup(self) -> dict[str, uuid.UUID]:
-        return {code: self.category(code) for code in ("MEALS", "GIFTS")}
-
-    def policy(self, *rules: dict[str, Any], name: str = "Default") -> str:
-        response = self.client.post(
-            "/api/v1/policy-sets",
-            json={"name": name, "rules": list(rules)},
-            headers=ADMIN_A.headers,
-        )
-        assert response.status_code == 201, response.text
-        set_id: str = response.json()["policy_set_id"]
-        activated = self.client.post(
-            f"/api/v1/policy-sets/{set_id}/activate", headers=ADMIN_A.headers
-        )
-        assert activated.status_code == 200, activated.text
-        return set_id
-
-    def ready_draft(
-        self,
-        category_id: uuid.UUID,
-        who: TestIdentity = EMPLOYEE_A,
-        output: dict[str, Any] | None = None,
-        **extract: Any,
-    ) -> uuid.UUID:
-        draft_id = self.extract(output, who, **extract)
-        response = self.patch(
-            draft_id,
-            {"category_id": str(category_id), "business_purpose": "Client lunch"},
-            who,
-        )
-        assert response.status_code == 200, response.text
-        assert response.json()["status"] == "READY", response.json()["issues"]
-        return draft_id
-
-    def assess(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
-        response: Response = self.client.post(
-            f"/api/v1/expense-drafts/{draft_id}/assessments", headers=who.headers
-        )
-        return response
-
-    def assessed(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> dict[str, Any]:
-        response = self.assess(draft_id, who)
-        assert response.status_code == 201, response.text
-        body: dict[str, Any] = response.json()
-        return body
-
-    def latest(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
-        response: Response = self.client.get(
-            f"/api/v1/expense-drafts/{draft_id}/assessment", headers=who.headers
-        )
-        return response
 
 
 @pytest.fixture
