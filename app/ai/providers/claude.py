@@ -1,10 +1,12 @@
-"""Anthropic Claude receipt-extraction provider.
+"""Anthropic Claude provider: receipt extraction and expense categorization.
 
 Uses structured outputs (`output_config.format` with a JSON schema) so the model is
-constrained to the extraction schema; the result is still validated by `app.ai.extractor`.
-The request carries only the receipt and the extraction prompt: no employee, organization or
-policy data (SECURITY.md §6). Retries across attempts belong to the job runner, so SDK errors
-are translated into retryable / non-retryable domain errors here.
+constrained to the output schema; the result is still validated by `app.ai.extractor` or
+`app.ai.categorizer`. An extraction request carries only the receipt and the extraction
+prompt; a categorization request only the merchant, line-item descriptions and category list.
+Neither carries employee, organization or policy data (SECURITY.md §6). Retries across
+attempts belong to the job runner, so SDK errors are translated into retryable /
+non-retryable domain errors here.
 """
 
 import base64
@@ -16,6 +18,7 @@ import anthropic
 from anthropic.types import MessageParam
 
 from app.ai.providers.base import (
+    ClassificationPrompt,
     ExtractionPrompt,
     ModelCallMetadata,
     ProviderOutput,
@@ -62,26 +65,31 @@ class ClaudeReceiptProvider:
     def extract_receipt(
         self, document: ReceiptDocument, prompt: ExtractionPrompt
     ) -> ProviderOutput:
-        messages: list[MessageParam] = [
-            {
-                "role": "user",
-                "content": [
-                    _document_block(document),
-                    {"type": "text", "text": prompt.instruction},
-                ],
-            }
+        content: list[Any] = [
+            _document_block(document),
+            {"type": "text", "text": prompt.instruction},
         ]
+        return self._structured_call(prompt.system, content, prompt.output_schema)
+
+    def categorize_expense(self, prompt: ClassificationPrompt) -> ProviderOutput:
+        content: list[Any] = [{"type": "text", "text": prompt.user_text}]
+        return self._structured_call(prompt.system, content, prompt.output_schema)
+
+    def _structured_call(
+        self, system: str, content: list[Any], output_schema: dict[str, Any]
+    ) -> ProviderOutput:
+        messages: list[MessageParam] = [{"role": "user", "content": content}]
         started = self._clock()
         try:
             message = self._client.messages.create(
                 model=self._model,
                 max_tokens=self._max_tokens,
-                system=prompt.system,
+                system=system,
                 messages=messages,
                 output_config={
                     "format": {
                         "type": "json_schema",
-                        "schema": anthropic.transform_schema(prompt.output_schema),
+                        "schema": anthropic.transform_schema(output_schema),
                     }
                 },
             )
@@ -97,9 +105,9 @@ class ClaudeReceiptProvider:
         latency_ms = round((self._clock() - started) * 1000)
 
         if message.stop_reason != "end_turn":
-            # max_tokens: truncated JSON; refusal: no extraction. Both are unusable output.
+            # max_tokens: truncated JSON; refusal: no answer. Both are unusable output.
             raise AIOutputInvalid(
-                "Model did not complete the extraction.",
+                "Model did not complete the response.",
                 details={"stop_reason": message.stop_reason},
             )
         text = "".join(block.text for block in message.content if block.type == "text")

@@ -3,9 +3,9 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Current Repository State
-**Phases 0–2 are complete (2026-10-12).** The real-model evaluation baseline is in `evals/baselines/`; compare against it (`--baseline`) after any prompt, schema or model change. Next: Phase 3, expense drafts and categorization. What exists today:
+**Phases 0–3 are implemented (2026-10-12).** The real-model extraction baseline is in `evals/baselines/`; compare against it (`--baseline`) after any prompt, schema or model change. Categorization has no evaluation set yet. Next: Phase 4, duplicate and policy engine. What exists today:
 - `app/main.py`: the `create_app(settings)` factory. Settings, DB engine, session factory, storage and authenticator live on `app.state` (no module globals); dependencies in `app/api/dependencies.py` read from there.
-- Endpoints: `/health`, `/ready`, `POST /receipts`, `GET /receipts/{id}`, `GET /receipts/{id}/extraction`, `GET /processing-jobs/{id}`, all under `/api/v1`. `docs/API_SPEC.md` marks what's implemented and lists the error codes.
+- Endpoints: `/health`, `/ready`, `POST /receipts`, `GET /receipts/{id}`, `GET /receipts/{id}/extraction`, `GET /processing-jobs/{id}`, `GET|PATCH /expense-drafts/{id}`, `GET|POST /expense-categories`, `PATCH /expense-categories/{id}`, `GET|POST /merchant-category-mappings`, `DELETE /merchant-category-mappings/{id}`, all under `/api/v1`. `docs/API_SPEC.md` marks what's implemented and lists the error codes.
 - How a request flows: route (`app/api/routes/`) -> service (`app/services/receipts.py`, which owns the transaction and commits) -> repositories (`app/persistence/repositories/`, every query takes `organization_id`). Routes contain no business logic.
 - Errors: raise a `DomainError` subclass from `app/domain/errors.py` (stable `code`); `app/api/errors.py` maps it to an HTTP status and the API_SPEC §2 envelope. A new error type needs an entry in `_STATUS_BY_ERROR`, or it returns 500.
 - Auth: `get_principal` -> `Principal` (user, org, roles), always derived from the bearer token. Development-only `DevTokenAuthenticator` (ADR-007). Access rules live in `app/security/authorization.py`; unauthorized reads return `NotFound`, never 403.
@@ -13,10 +13,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Storage: `ObjectStorage` protocol (write-once) with `LocalFileStorage` under `var/storage/` (gitignored). The upload flow writes the artifact first, then commits the DB rows, and deletes the artifact if the commit fails (ADR-008).
 - AI boundary (ADR-009): `app/ai/providers/` holds the provider port (`base.py`, sync), `claude.py` (the only module that imports `anthropic`; default model `claude-haiku-5-5`, ADR-012), `ollama.py` (local models, ADR-011; single-page PDFs rendered to PNG by `rasterize.py`) and `mock.py`. `app/ai/extractor.py` is the single place model output is validated (`app/ai/schemas.py`, strict Pydantic, card numbers redacted during validation). Deterministic checks live in `app/domain/receipts/extraction.py` (`assess_extraction`, versioned config). Money is `app/domain/money.py` (`Decimal` + ISO-4217).
 - Prompt: `app/ai/prompts/receipt_extraction.py`. Changing the prompt, instruction or schema breaks `tests/unit/test_prompts.py` on purpose: bump `PROMPT_VERSION`, re-run the evaluation, then update the pinned fingerprint.
-- Worker (ADR-010): `app/worker.py` runs `app/services/extraction.py`, which claims `processing_jobs` with `FOR UPDATE SKIP LOCKED`, calls the provider outside any transaction, and finishes only if `attempt_count` still matches (fencing). It writes `receipt_extractions` (immutable trigger) and the audit event in one transaction. Only the worker reads `ANTHROPIC_API_KEY`.
+- Worker (ADR-010): `app/worker.py` runs `app/services/extraction.py`, which claims `processing_jobs` with `FOR UPDATE SKIP LOCKED`, calls the provider outside any transaction, and finishes only if `attempt_count` still matches (fencing). It writes `receipt_extractions` (immutable trigger), the expense draft and the audit events in one transaction. It also runs `app/services/categorization.py` (`EXPENSE_CATEGORIZATION` jobs, fenced on `attempt_count` + `entity_version`). Only the worker reads `ANTHROPIC_API_KEY`.
+- Expense drafts (ADR-013): `app/domain/expenses/` holds the deterministic rules (`assess_draft`, `normalize_merchant`, versioned configs). `app/services/expense_drafts.py` has `DraftEngine` (shared by the workers and the API, never commits) and `ExpenseDraftService` (PATCH). Per-field provenance (`EXTRACTION`/`EMPLOYEE`; category `MERCHANT_MAPPING`/`AI`/`EMPLOYEE`): an employee's category is never replaced. Every change bumps `version` and appends an immutable `expense_draft_revisions` snapshot; recommendations go to the immutable `category_recommendations`. Lock order is draft row, then job row; keep it that way or the API and worker can deadlock.
+- Categorization prompt: `app/ai/prompts/expense_categorization.py`, pinned like the extraction prompt. The per-request schema restricts `category_code` to the offered codes; `app/ai/categorizer.py` rejects anything else.
 - Evaluation: `evals/` (not shipped in the wheel). Synthetic receipts in `evals/receipts_v1.json` are rendered to PDFs at run time; never commit receipt binaries there.
-- Alembic head is `0003`. `migrations/env.py` imports `app.persistence.models`, so new models must be re-exported from `app/persistence/models/__init__.py`. Keep identifiers ≤ 63 characters (Postgres limit). Autogenerate can't produce triggers or functions; add them by hand.
-- Not yet built: categorization, expense drafts, a retry endpoint for `FAILED` jobs (`POST /receipts/{id}/process`), PDF page limits, users/organizations tables (IDs aren't FKs yet), malware scanning, and the policy and approval domains.
+- Alembic head is `0004`. `migrations/env.py` imports `app.persistence.models`, so new models must be re-exported from `app/persistence/models/__init__.py`. Keep identifiers ≤ 63 characters (Postgres limit). Autogenerate can't produce triggers or functions; add them by hand.
+- Not yet built: a categorization evaluation set, a draft list endpoint, a retry endpoint for `FAILED` jobs (`POST /receipts/{id}/process`), PDF page limits, users/organizations tables (IDs aren't FKs yet), malware scanning, and the duplicate, policy and approval domains. Drafts exist only for extractions made after migration 0004 (no backfill).
 
 Local gotchas:
 - Docker Postgres is on host port **55432** because this machine already runs local Postgres servers on 5432 and 5433.
@@ -258,7 +260,7 @@ alembic revision --autogenerate -m "add receipts"   # new migration
 # run API (factory form: importing app.main must not read env or open resources)
 uvicorn --factory app.main:create_app --reload
 
-# extraction worker (separate process; AI_PROVIDER=mock by default, works offline)
+# worker: receipt extraction + AI categorization (separate process; AI_PROVIDER=mock by default, works offline)
 python -m app.worker            # poll forever (Ctrl+C finishes the current job, then exits)
 python -m app.worker --once     # process due jobs, then exit
 
@@ -283,8 +285,8 @@ mypy app tests migrations evals
 
 Test database rules (`tests/conftest.py`):
 - Tests that need Postgres carry `@pytest.mark.postgres` and use `api_client` (full app with the `DEV_AUTH_TOKENS` identities) or `db_engine`. Both run on a migrated database truncated before each test, with storage in `tmp_path`.
-- AI tests use `tests/fixtures/ai.py`: `ScriptedProvider` plays back outputs or exceptions, and `valid_output(**overrides)` builds schema-valid model output. Worker tests (`tests/integration/test_extraction_worker.py`) inject a `FakeClock` to drive backoff and lease expiry.
-- Test identities (`EMPLOYEE_A`, `FINANCE_A`, `EMPLOYEE_B`, …) cover two organizations. Use `.headers` for API calls and `.principal` for service calls. Synthetic receipt bytes come from `tests/fixtures/receipt_files.py`; never commit real receipts.
+- AI tests use `tests/fixtures/ai.py`: `ScriptedProvider` plays back outputs or exceptions, and `valid_output(**overrides)` builds schema-valid model output. `ScriptedCategorizationProvider` does the same for categorization (`category_output(...)`); a callable step runs mid-call, which is how tests simulate an edit while the model works. Draft tests (`tests/integration/test_expense_drafts.py`) drive the API and both runners through one `Harness`. Worker tests (`tests/integration/test_extraction_worker.py`) inject a `FakeClock` to drive backoff and lease expiry.
+- Test identities (`EMPLOYEE_A`, `FINANCE_A`, `ADMIN_A`, `EMPLOYEE_B`, `ADMIN_B`, …) cover two organizations. Use `.headers` for API calls and `.principal` for service calls. Synthetic receipt bytes come from `tests/fixtures/receipt_files.py`; never commit real receipts.
 - The fixture reads only `TEST_DATABASE_URL` (default `expense_test` on 55432) and never `DATABASE_URL`, because the migration test downgrades to base. It refuses any database whose name doesn't end in `_test`.
 
 Do not claim a new command works until its configuration exists and it has been run.

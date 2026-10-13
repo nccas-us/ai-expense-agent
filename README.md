@@ -81,7 +81,7 @@ Audit trail + status
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
-Requires Python 3.12+ and Docker. Phases 0–2 (skeleton, receipt intake, AI extraction) are implemented; see `docs/ROADMAP.md` for what comes next.
+Requires Python 3.12+ and Docker. Phases 0–3 (skeleton, receipt intake, AI extraction, expense drafts and categorization) are implemented; see `docs/ROADMAP.md` for what comes next.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
@@ -96,10 +96,20 @@ curl localhost:8000/api/v1/ready   # {"status":"ready","checks":{"database":"ok"
 curl -H "Authorization: Bearer dev-employee-token" -H "Idempotency-Key: demo-1" \
      -F "file=@path/to/receipt.pdf" localhost:8000/api/v1/receipts
 
+# optional: configure a category as the sample dev admin (enables categorization)
+curl -H "Authorization: Bearer dev-admin-token" -H "Content-Type: application/json" \
+     -d '{"code": "MEALS", "name": "Meals", "description": "Restaurants and cafes"}' \
+     localhost:8000/api/v1/expense-categories
+
 # run extraction (separate process). AI_PROVIDER=mock (default) works offline;
 # set AI_PROVIDER=anthropic and ANTHROPIC_API_KEY in .env for real extraction.
 python -m app.worker --once
 curl -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/receipts/<receipt_id>/extraction
+
+# the receipt now links to its expense draft (expense_draft_id); complete it
+curl -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/receipts/<receipt_id>
+curl -X PATCH -H "Authorization: Bearer dev-employee-token" -H "Content-Type: application/json" \
+     -d '{"business_purpose": "Client lunch"}' localhost:8000/api/v1/expense-drafts/<draft_id>
 pytest
 ```
 

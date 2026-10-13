@@ -59,6 +59,8 @@ Exit criteria:
 - Evaluation baseline recorded.
 
 ## Phase 3 — Expense Draft + Categorization
+**Status:** Implemented (2026-10-12), see ADR-013. Not yet done: a categorization evaluation set (TESTING_EVALUATION §5), so the 0.85 auto-apply threshold is uncalibrated.
+
 Goal: produce an employee-reviewable expense draft.
 
 Deliverables:

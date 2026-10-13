@@ -178,3 +178,31 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 **Why:** The provider port makes a local model a configuration choice, with no change to validation or the domain. Keeping it, despite the weak results, gives a zero-cost and fully local fallback, and a ready path to evaluate better local models as they appear.
 
 **Consequences:** Not recommended as the primary provider: at a 92% review rate it saves little work. Re-run `python -m evals.receipt_extraction --provider ollama` with `OLLAMA_MODEL=<model>` before considering any local model. The worker now parses untrusted PDFs with PDFium (SECURITY.md).
+
+---
+
+## ADR-013 — Expense drafts, deterministic-first categorization, field provenance
+**Status:** Accepted (2026-10-12)
+
+**Context:** Phase 3 turns a validated extraction into an employee-reviewable expense draft with a category (FR-003, FR-004). The roadmap names the pieces (categories, draft lifecycle, merchant mapping, AI fallback, employee corrections, re-evaluation on material change) but not their behaviour. Constraints: the model must not invent categories (DESIGN §2 Step 4), extraction evidence is immutable (ADR-009), user changes must be reconstructable (NFR-005), and categories will feed policy limits in Phase 4.
+
+**Decision:**
+- **Draft creation.** The extraction worker creates one draft per receipt (`UNIQUE receipt_id`) in the same transaction as the extraction, owned by the receipt's uploader and prefilled with merchant, date and total. A later re-extraction never replaces an existing draft. `GET /receipts/{id}` returns `expense_draft_id`.
+- **Field provenance.** Merchant, date and amount each carry a source, `EXTRACTION` or `EMPLOYEE`; the category carries `MERCHANT_MAPPING`, `AI` or `EMPLOYEE`. Extraction warnings that need a human (`LOW_CONFIDENCE`, `CURRENCY_MISMATCH`, `AMOUNTS_EXCEED_TOTAL`, `NEGATIVE_AMOUNT`) stay on the draft until the employee confirms or corrects that field; sending the unchanged value counts as confirmation. Value checks (required fields, positive amount, date bounds) are re-run on current values regardless of source. Tax and tip warnings attach to the amount.
+- **Lifecycle.** `NEEDS_INFO` while any issue remains, else `READY`; both editable. Required: merchant, date, amount, category, business purpose (`expense-draft-validation-v1`). Submission states come in Phase 5.
+- **Revisions.** Every change bumps `version` and appends an immutable full snapshot to `expense_draft_revisions` (actor, changed field names). Audit events carry field names, versions and codes, never values. A PATCH that changes nothing writes nothing, so a retry is a no-op.
+- **Categories** are per organization, managed by `ADMIN`, deactivated rather than deleted, with immutable codes (`^[A-Z][A-Z0-9_]{1,31}$`).
+- **Categorization order.** (1) A merchant mapping, an exact match on the normalized merchant name (NFKC, case-folded, punctuation collapsed; no fuzzy matching), sets the category with no model call. (2) Otherwise, if the organization has active categories, an `EXPENSE_CATEGORIZATION` job asks the AI. The model receives only the merchant, the line-item descriptions and the category list (no amount, employee or organization data), JSON-encoded with `<`/`>` escaped inside fixed delimiters. Structured output restricts `category_code` to the offered codes (enum), and the categorizer rejects any other code as `AI_OUTPUT_INVALID`.
+- **Applying a recommendation.** Every result is stored as an immutable `category_recommendations` row (source, confidence, short redacted rationale, model and prompt version). An AI recommendation fills in the category only at confidence ≥ 0.85 (`categorization-v1`, uncalibrated) and only if the draft has no category; it never replaces a mapping or the employee's choice.
+- **Re-evaluation.** Changing the merchant clears a system-set category, re-applies mappings, or re-arms the AI job. Re-arming resets `attempt_count` and sets `processing_jobs.entity_version` to the new draft version. The fence is (`attempt_count`, `entity_version`), so a worker still running the old version cannot finish. An employee-set category is kept. Policy and decision invalidation will hang off `version` and the material-field set in Phase 4.
+- **Access.** Draft reads follow receipt reads. Only the owning employee edits: other same-organization readers get `403`, everyone else `404`. Categories are readable by the whole organization; mappings by admin, finance and audit.
+- Prompt `expense-categorization-v1` is fingerprint-pinned like the extraction prompt. The mock provider recommends the first offered category at confidence 0.5, so it is shown but never applied.
+
+**Why:** Deterministic rules first keeps the common case free, fast and explainable; the AI only covers the long tail, and only within the configured list. Storing provenance per field, instead of overwriting, keeps the model's doubts visible until a person resolves them, and keeps "what the model said" separate from "what the employee asserted". Snapshots plus immutable recommendations reconstruct every version (NFR-005).
+
+**Consequences:**
+- Categorization accuracy is not yet measured. Add a categorization evaluation set (TESTING_EVALUATION §5) before relying on AI-applied categories or calibrating the 0.85 threshold.
+- A category affects policy limits, so a receipt that talks the model into a cheaper-looking category is a risk. Phase 4 must treat `category_source = AI` as unconfirmed evidence (for example, review when the AI category differs from a merchant mapping or when policy outcomes depend on it).
+- Drafts are only created for extractions made after migration 0004; older extractions have none (no backfill).
+- Deactivating a category doesn't touch drafts already using it; submission (Phase 5) must re-check.
+- There is no draft list endpoint yet; clients find a draft through its receipt.

@@ -61,6 +61,8 @@ EMPLOYEE_A2 = _identity("employee-a2", ORG_A, Role.EMPLOYEE)
 FINANCE_A = _identity("finance-a", ORG_A, Role.EMPLOYEE, Role.FINANCE)
 AUDITOR_A = _identity("auditor-a", ORG_A, Role.AUDITOR)
 APPROVER_ONLY_A = _identity("approver-a", ORG_A, Role.APPROVER)
+ADMIN_A = _identity("admin-a", ORG_A, Role.ADMIN)
+ADMIN_B = _identity("admin-b", ORG_B, Role.ADMIN)
 EMPLOYEE_B = _identity("employee-b", ORG_B, Role.EMPLOYEE)
 FINANCE_B = _identity("finance-b", ORG_B, Role.EMPLOYEE, Role.FINANCE)
 
@@ -70,8 +72,10 @@ ALL_IDENTITIES = (
     FINANCE_A,
     AUDITOR_A,
     APPROVER_ONLY_A,
+    ADMIN_A,
     EMPLOYEE_B,
     FINANCE_B,
+    ADMIN_B,
 )
 DEV_AUTH_TOKENS = {i.token: i.identity for i in ALL_IDENTITIES}
 
@@ -129,7 +133,11 @@ def db_engine(migrated_postgres_url: str) -> Iterator[Engine]:
     with engine.begin() as connection:
         # TRUNCATE bypasses the append-only row triggers; acceptable for test isolation.
         connection.execute(
-            text("TRUNCATE receipt_extractions, receipts, processing_jobs, audit_events")
+            text(
+                "TRUNCATE category_recommendations, expense_draft_revisions, expense_drafts, "
+                "merchant_category_mappings, expense_categories, receipt_extractions, receipts, "
+                "processing_jobs, audit_events"
+            )
         )
     try:
         yield engine

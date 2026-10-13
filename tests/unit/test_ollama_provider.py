@@ -12,9 +12,13 @@ import pypdfium2 as pdfium
 import pytest
 from PIL import Image
 
+from app.ai.prompts.expense_categorization import (
+    CategorizationInput,
+    build_categorization_prompt,
+)
 from app.ai.prompts.receipt_extraction import RECEIPT_EXTRACTION_PROMPT
 from app.ai.providers.base import ReceiptDocument
-from app.ai.providers.factory import build_receipt_extraction_provider
+from app.ai.providers.factory import build_ai_provider
 from app.ai.providers.ollama import OllamaReceiptProvider
 from app.ai.providers.rasterize import MAX_HEIGHT, MAX_WIDTH, pdf_to_png
 from app.config import Settings
@@ -24,6 +28,7 @@ from app.domain.errors import (
     AIProviderUnavailable,
     ReceiptNotProcessable,
 )
+from app.domain.expenses.categories import CategoryOption
 from app.domain.receipts.file_types import ReceiptFileType
 from evals.synthetic_pdf import render_receipt_pdf
 from tests.fixtures import receipt_files
@@ -229,7 +234,7 @@ class TestSettings:
         settings = Settings(
             _env_file=None, database_url=self.DB_URL, ai_provider="ollama", ollama_model=MODEL
         )
-        provider = build_receipt_extraction_provider(settings)
+        provider = build_ai_provider(settings)
         assert isinstance(provider, OllamaReceiptProvider)
         assert (provider.name, provider.model) == ("ollama", MODEL)
 
@@ -247,3 +252,35 @@ class TestSettings:
                 ollama_timeout_seconds=600,
                 extraction_lease_seconds=600,
             )
+
+
+class TestCategorization:
+    PROMPT = build_categorization_prompt(
+        CategorizationInput(
+            merchant="Acme Bistro",
+            line_item_descriptions=(),
+            categories=(CategoryOption("MEALS", "Meals", None),),
+        )
+    )
+
+    def test_sends_text_only_schema_constrained_chat(self) -> None:
+        raw = json.dumps({"category_code": None, "confidence": None, "rationale": None})
+        provider, recorder = _provider(_ok(raw))
+
+        output = provider.categorize_expense(self.PROMPT)
+
+        assert output.raw_json == raw
+        body = recorder.body
+        assert body["format"] == self.PROMPT.output_schema
+        assert body["options"]["temperature"] == 0
+        system, user = body["messages"]
+        assert system == {"role": "system", "content": self.PROMPT.system}
+        assert user == {"role": "user", "content": self.PROMPT.user_text}
+
+    def test_truncated_output_is_invalid(self) -> None:
+        handler: Handler = lambda request: httpx2.Response(  # noqa: E731
+            200, json=_chat_response('{"category', done_reason="length")
+        )
+        provider, _ = _provider(handler)
+        with pytest.raises(AIOutputInvalid):
+            provider.categorize_expense(self.PROMPT)

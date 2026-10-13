@@ -41,6 +41,8 @@ Phase 2 status (ADR-009):
 - Deterministic checks (amount consistency, dates, confidence thresholds) run after validation, so a model that is "convinced" to report a wrong total with high confidence still lands in `NEEDS_REVIEW` when the numbers don't add up.
 - Covered by unit tests (`tests/unit/test_extractor.py`, `test_extraction_schema.py`) and by adversarial cases in the opt-in evaluation set (`evals/receipts_v1.json`).
 
+Phase 3 status (ADR-013): categorization has to send receipt-derived text (merchant, line items) as prompt text. It is JSON-encoded with `<` and `>` escaped inside fixed delimiters, so it can't close its block. The output schema restricts the category to the organization's active codes, and the categorizer rejects any other code. The model can't create, approve or reject anything; its category is applied only above the confidence threshold, only to a draft with no category, and never over a mapping or the employee's choice. Remaining risk: injected text could steer the model to a wrong but offered category that slips under a policy limit. Phase 4 must treat AI-sourced categories as unconfirmed evidence.
+
 ### Malicious File Upload
 Controls:
 - MIME/magic-byte checks.
@@ -95,6 +97,10 @@ Initial roles:
 
 Authorization includes both role and resource relationship.
 
+Implemented (ADR-007, ADR-013):
+- Receipts, extractions and expense drafts: the owner, plus `FINANCE`, `ADMIN` and `AUDITOR` in the same organization, can read. Only the owning employee edits a draft; other same-organization readers get `403`, everyone else `404`.
+- Expense categories: readable by the whole organization, written by `ADMIN` only. Merchant mappings: readable by `ADMIN`, `FINANCE` and `AUDITOR`, written by `ADMIN`.
+
 Examples:
 - Employee: own claims only.
 - Approver: assigned approval requests and associated evidence.
@@ -111,9 +117,11 @@ Examples:
 ## 6. LLM Data Handling
 Implemented (ADR-009, ADR-010):
 - Sent to Anthropic per extraction: the receipt file (base64 PDF or image) and the fixed extraction prompt. No employee, organization, user or policy data, and no credentials.
+- Sent per categorization (ADR-013): the merchant name, line-item descriptions and the organization's active category codes, names and descriptions. No amount, employee, organization or user data.
 - With `AI_PROVIDER=ollama` (ADR-011) nothing leaves the worker's host: the same prompt and image go to a local Ollama server. Keep `OLLAMA_BASE_URL` on localhost or a private network; Ollama has no authentication of its own.
 - The Ollama path renders PDFs with PDFium (`pypdfium2`) inside the worker, so the worker parses untrusted PDFs. Rendering is size-bounded (at most 1120 × 2240 px) and limited to single-page documents; keep `pypdfium2` patched, and run the worker with minimal filesystem and network access.
-- Stored: the validated, redacted output and call metadata (provider, model, prompt version, latency, tokens, provider request ID). No prompts, raw responses or reasoning.
+- Stored: the validated, redacted output and call metadata (provider, model, prompt version, latency, tokens, provider request ID). No prompts, raw responses or reasoning. A categorization stores the chosen category, confidence and a rationale of at most 300 characters with card numbers masked.
+- Employee-entered free text on drafts (merchant, business purpose, project, client) has card-number-length digit runs masked before storage. Audit events record which draft fields changed, never their values; the values live in the draft and its revision snapshots.
 - Card numbers are masked during validation, before anything is stored, returned or logged.
 - Only the worker process reads `ANTHROPIC_API_KEY`; the API process never builds a provider. The key is a `SecretStr`, excluded from settings `repr` and dumps.
 - Logs carry job IDs, attempts and error codes only. Validation errors report failing field paths, never values.

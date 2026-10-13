@@ -150,6 +150,8 @@ Application/domain code must not import Anthropic SDK types.
 
 As built (ADR-009): `ReceiptExtractionProvider` in `app/ai/providers/base.py` (sync), `ClaudeReceiptProvider`, `OllamaReceiptProvider` (local, ADR-011) and `MockReceiptProvider` behind it, and `ReceiptExtractor` in `app/ai/extractor.py` doing strict validation. The worker (ADR-010) is the only caller.
 
+Phase 3 (ADR-013) adds `ExpenseCategorizationProvider` (text-only, `ClassificationPrompt`), implemented by the same three provider classes, and `ExpenseCategorizer` in `app/ai/categorizer.py`, which validates the output and rejects any category that wasn't offered. The worker builds one provider (`build_ai_provider`) for both tasks.
+
 ## 6. State Machine
 
 ```text
@@ -194,6 +196,8 @@ Receipt extraction can be asynchronous. Start with one of:
 Prefer a durable database-backed job record before introducing a separate message broker.
 
 Implemented (ADR-010): `python -m app.worker` claims `processing_jobs` rows with `SELECT … FOR UPDATE SKIP LOCKED`, with leases, bounded retries and attempt-number fencing.
+
+As of Phase 3 (ADR-013) the worker runs two job types: `RECEIPT_EXTRACTION`, whose success transaction also creates the expense draft and applies any merchant mapping, and `EXPENSE_CATEGORIZATION`, the AI fallback, re-armed when the employee changes the merchant. Lock order is draft row, then job row, in both the API and the worker.
 
 ## 9. Multi-Tenancy
 For an initial single-company/internal deployment, `organization_id` should still exist on business entities so migration to multi-tenant SaaS is possible.

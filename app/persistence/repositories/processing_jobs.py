@@ -23,15 +23,21 @@ class ProcessingJobRepository:
         )
 
     def get_for_entity(
-        self, organization_id: uuid.UUID, job_type: JobType, entity_id: uuid.UUID
+        self,
+        organization_id: uuid.UUID,
+        job_type: JobType,
+        entity_id: uuid.UUID,
+        *,
+        for_update: bool = False,
     ) -> ProcessingJob | None:
-        return self._session.scalar(
-            select(ProcessingJob).where(
-                ProcessingJob.organization_id == organization_id,
-                ProcessingJob.job_type == job_type,
-                ProcessingJob.entity_id == entity_id,
-            )
+        query = select(ProcessingJob).where(
+            ProcessingJob.organization_id == organization_id,
+            ProcessingJob.job_type == job_type,
+            ProcessingJob.entity_id == entity_id,
         )
+        if for_update:
+            query = query.with_for_update()
+        return self._session.scalar(query)
 
     # Worker queue operations. These are the only queries not scoped to one organization: the
     # worker is a system process serving every tenant, and each job carries its organization_id,
@@ -62,16 +68,25 @@ class ProcessingJobRepository:
             .with_for_update(skip_locked=True)
         )
 
-    def lock_running_attempt(self, job_id: uuid.UUID, attempt: int) -> ProcessingJob | None:
-        """Row-lock the job only if it is still RUNNING the given attempt. `attempt_count` acts
-        as a fencing token: if the lease expired and another worker reclaimed the job, this
-        returns None and the stale worker's result is discarded."""
+    def lock_running_attempt(
+        self, job_id: uuid.UUID, attempt: int, entity_version: int | None = None
+    ) -> ProcessingJob | None:
+        """Row-lock the job only if it is still RUNNING the given attempt for the given entity
+        version. (`attempt_count`, `entity_version`) is the fencing token: if the lease expired
+        and another worker reclaimed the job, or the job was re-armed for a newer entity
+        version, this returns None and the stale worker's result is discarded."""
+        version_matches = (
+            ProcessingJob.entity_version.is_(None)
+            if entity_version is None
+            else ProcessingJob.entity_version == entity_version
+        )
         return self._session.scalar(
             select(ProcessingJob)
             .where(
                 ProcessingJob.id == job_id,
                 ProcessingJob.status == JobStatus.RUNNING,
                 ProcessingJob.attempt_count == attempt,
+                version_matches,
             )
             .with_for_update()
         )

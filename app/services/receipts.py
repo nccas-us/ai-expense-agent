@@ -33,6 +33,7 @@ from app.domain.receipts.statuses import UploadStatus
 from app.integrations.storage.base import ObjectStorage, ObjectStorageError
 from app.persistence.models import AuditEvent, ProcessingJob, Receipt
 from app.persistence.repositories.audit_events import AuditEventRepository
+from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
 from app.persistence.repositories.receipt_extractions import ReceiptExtractionRepository
 from app.persistence.repositories.receipts import ReceiptRepository
@@ -72,6 +73,8 @@ class ReceiptView:
     upload_status: UploadStatus
     created_at: datetime
     processing: ProcessingJobView
+    # Set once extraction succeeded (the worker creates the draft in the same transaction).
+    expense_draft_id: uuid.UUID | None
 
 
 @dataclass(frozen=True)
@@ -283,6 +286,7 @@ class ReceiptQueryService:
         self._receipts = ReceiptRepository(session)
         self._jobs = ProcessingJobRepository(session)
         self._extractions = ReceiptExtractionRepository(session)
+        self._drafts = ExpenseDraftRepository(session)
 
     def get_receipt(self, principal: Principal, receipt_id: uuid.UUID) -> ReceiptView:
         receipt = self._authorized_receipt(principal, receipt_id)
@@ -291,6 +295,7 @@ class ReceiptQueryService:
         )
         if job is None:
             raise RuntimeError(f"Receipt {receipt.id} has no extraction job.")
+        draft = self._drafts.get_for_receipt(receipt.organization_id, receipt.id)
         return ReceiptView(
             receipt_id=receipt.id,
             owner_user_id=receipt.owner_user_id,
@@ -300,6 +305,7 @@ class ReceiptQueryService:
             upload_status=UploadStatus(receipt.upload_status),
             created_at=receipt.created_at,
             processing=_job_view(job),
+            expense_draft_id=draft.id if draft else None,
         )
 
     def get_processing_job(self, principal: Principal, job_id: uuid.UUID) -> ProcessingJobView:

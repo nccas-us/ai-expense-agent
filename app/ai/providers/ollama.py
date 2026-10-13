@@ -1,4 +1,4 @@
-"""Local receipt-extraction provider via Ollama (ADR-011).
+"""Local provider via Ollama (ADR-011): receipt extraction and expense categorization.
 
 Runs the model on the worker's own machine: no per-token cost, and receipts never leave it.
 Uses Ollama's `/api/chat` with `format` set to the extraction JSON schema (constrained
@@ -22,6 +22,7 @@ from typing import Any
 import httpx2
 
 from app.ai.providers.base import (
+    ClassificationPrompt,
     ExtractionPrompt,
     ModelCallMetadata,
     ProviderOutput,
@@ -72,19 +73,26 @@ class OllamaReceiptProvider:
             image = pdf_to_png(document.content)
         else:
             image = document.content
+        user = {
+            "role": "user",
+            "content": prompt.instruction,
+            "images": [base64.standard_b64encode(image).decode("ascii")],
+        }
+        return self._chat(prompt.system, user, prompt.output_schema)
+
+    def categorize_expense(self, prompt: ClassificationPrompt) -> ProviderOutput:
+        user = {"role": "user", "content": prompt.user_text}
+        return self._chat(prompt.system, user, prompt.output_schema)
+
+    def _chat(
+        self, system: str, user: dict[str, Any], output_schema: dict[str, Any]
+    ) -> ProviderOutput:
         body: dict[str, Any] = {
             "model": self._model,
             "stream": False,
-            "messages": [
-                {"role": "system", "content": prompt.system},
-                {
-                    "role": "user",
-                    "content": prompt.instruction,
-                    "images": [base64.standard_b64encode(image).decode("ascii")],
-                },
-            ],
-            "format": prompt.output_schema,
-            # Deterministic decoding: extraction should not vary between identical requests.
+            "messages": [{"role": "system", "content": system}, user],
+            "format": output_schema,
+            # Deterministic decoding: identical requests should get identical answers.
             "options": {
                 "temperature": 0,
                 "num_ctx": _CONTEXT_TOKENS,
@@ -114,7 +122,7 @@ class OllamaReceiptProvider:
         if done_reason != "stop":
             # "length": output hit num_predict, so the JSON is truncated.
             raise AIOutputInvalid(
-                "Model did not complete the extraction.", details={"stop_reason": done_reason}
+                "Model did not complete the response.", details={"stop_reason": done_reason}
             )
         if not isinstance(text, str) or not text:
             raise AIOutputInvalid("Model returned no structured output.")

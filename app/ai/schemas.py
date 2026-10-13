@@ -6,12 +6,14 @@ through binary floats), and dates must be ISO `YYYY-MM-DD`. Card numbers are red
 of validation, so an unmasked value never exists in a validated object.
 """
 
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
+from app.domain.expenses.categories import CATEGORY_CODE_PATTERN
 from app.domain.money import Money, is_iso_currency
 from app.domain.receipts.extraction import ExtractedReceipt, ExtractionField, LineItem
 from app.security.redaction import redact_card_numbers, redact_payment_hint
@@ -142,3 +144,36 @@ class ReceiptExtractionOutput(_Strict):
 
 def receipt_extraction_json_schema() -> dict[str, Any]:
     return ReceiptExtractionOutput.model_json_schema()
+
+
+class CategorizationOutput(_Strict):
+    model_config = ConfigDict(title="ExpenseCategorization")
+
+    category_code: Annotated[str, StringConstraints(pattern=CATEGORY_CODE_PATTERN)] | None = Field(
+        description="Code of the single best-fitting category from the list, or null if none fits."
+    )
+    confidence: Confidence | None = Field(
+        description="Probability from 0 to 1 that the category is correct; null with no category."
+    )
+    rationale: Annotated[str, StringConstraints(max_length=300)] | None = Field(
+        description="One short sentence naming the evidence used."
+    )
+
+    @field_validator("rationale")
+    @classmethod
+    def _rationale(cls, value: str | None) -> str | None:
+        cleaned = _clean_text(value)
+        return redact_card_numbers(cleaned) if cleaned is not None else None
+
+
+def categorization_json_schema(category_codes: Sequence[str]) -> dict[str, Any]:
+    """The output schema for one request, with `category_code` restricted to the organization's
+    active codes so constrained decoding can't produce an invented category. Validation still
+    checks membership: a provider may ignore the schema."""
+    schema = CategorizationOutput.model_json_schema()
+    field = schema["properties"]["category_code"]
+    schema["properties"]["category_code"] = {
+        "anyOf": [{"type": "string", "enum": list(category_codes)}, {"type": "null"}],
+        "description": field["description"],
+    }
+    return schema

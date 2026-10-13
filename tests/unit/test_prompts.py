@@ -1,3 +1,4 @@
+from app.ai.prompts import expense_categorization as categorization
 from app.ai.prompts.receipt_extraction import (
     PROMPT_VERSION,
     RECEIPT_EXTRACTION_PROMPT,
@@ -41,3 +42,17 @@ def test_prompt_contains_no_tenant_or_employee_context() -> None:
     text = (RECEIPT_EXTRACTION_PROMPT.system + RECEIPT_EXTRACTION_PROMPT.instruction).lower()
     for term in ("employee", "organization_id", "user_id", "policy limit", "approver"):
         assert term not in text
+
+
+# Same rule for the categorization prompt: system prompt, instruction template and schema.
+PINNED_CATEGORIZATION_VERSION = "expense-categorization-v1"
+PINNED_CATEGORIZATION_FINGERPRINT = (
+    "fd56c93666f766ea6d31ee7af3175174e3f6275f16802305d44a224a3d215468"
+)
+
+
+def test_categorization_prompt_changes_require_a_version_bump() -> None:
+    assert (categorization.PROMPT_VERSION, categorization.template_fingerprint()) == (
+        PINNED_CATEGORIZATION_VERSION,
+        PINNED_CATEGORIZATION_FINGERPRINT,
+    )

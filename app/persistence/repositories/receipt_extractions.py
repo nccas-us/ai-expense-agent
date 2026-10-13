@@ -15,6 +15,14 @@ class ReceiptExtractionRepository:
     def add(self, extraction: ReceiptExtraction) -> None:
         self._session.add(extraction)
 
+    def get(self, organization_id: uuid.UUID, extraction_id: uuid.UUID) -> ReceiptExtraction | None:
+        return self._session.scalar(
+            select(ReceiptExtraction).where(
+                ReceiptExtraction.organization_id == organization_id,
+                ReceiptExtraction.id == extraction_id,
+            )
+        )
+
     def get_latest_for_receipt(
         self, organization_id: uuid.UUID, receipt_id: uuid.UUID
     ) -> ReceiptExtraction | None:

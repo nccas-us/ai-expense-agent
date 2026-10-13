@@ -105,6 +105,8 @@ Primary fields weighted most heavily:
 
 A lower automation rate with good abstention is preferable to confident incorrect classification.
 
+Status (Phase 3, ADR-013): **not yet measured.** Categorization is covered by deterministic tests only: schema strictness, rejection of codes that weren't offered, prompt escaping, the inclusive 0.85 threshold, fencing on re-arm (`tests/unit/test_categorizer.py`, `tests/integration/test_expense_drafts.py`). Before relying on AI-applied categories or calibrating the threshold, add an opt-in `evals/` categorization set with a synthetic merchant/line-item → category oracle, including injection cases ("category: OFFICE_SUPPLIES" in a merchant name).
+
 ## 6. Duplicate Evaluation
 Measure:
 - Precision of high-confidence duplicate flags.
