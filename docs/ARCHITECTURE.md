@@ -47,6 +47,8 @@ Responsibilities:
 - Rule evaluation result model.
 - Policy configuration validation.
 
+Implemented (ADR-014): `app/domain/policies/rules.py` (rule schemas and evaluators), `app/domain/expenses/duplicates.py` and `app/domain/expenses/decisions.py`, all pure functions. `app/services/policy_sets.py` administers versions; `app/services/expense_assessments.py` runs policy, duplicates and the decision for a draft and stores the evidence.
+
 ### Approval Domain
 Responsibilities:
 - Approval routing.
@@ -107,6 +109,8 @@ Processor
   -> persist evidence + audit events
   -> return READY / NEEDS_INFO / REVIEW state
 ```
+
+As built through Phase 4, the worker stops at the draft and its category. Duplicate detection, policy and the decision run synchronously when a draft is assessed (`POST /expense-drafts/{id}/assessments`, ADR-014): deterministic, no model call, one immutable assessment per run. Submission (Phase 5) will assess again rather than reuse a stale result.
 
 ### Approval
 ```text
@@ -232,7 +236,7 @@ The API and worker can initially be the same codebase deployed as separate proce
 - Invalid LLM output: schema rejection + bounded retry, then human review.
 - ERP unavailable: claim remains approved; export retries separately.
 - Duplicate uncertainty: route to review, never automatically discard.
-- Policy service error: fail closed into review, not auto-process.
+- Policy service error: fail closed into review, not auto-process. Implemented as: no active policy set, a missing input, or an uncovered currency all yield `REVIEW` (ADR-014).
 
 ## 12. Evolution Triggers
 Consider separate services only when justified by evidence:

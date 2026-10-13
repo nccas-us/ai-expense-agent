@@ -42,6 +42,8 @@ class ExpenseDraft(Base):
             "employee_user_id",
             "created_at",
         ),
+        # Duplicate detection looks up earlier drafts with the same amount (Phase 4).
+        Index("ix_expense_drafts_org_currency_amount", "organization_id", "currency", "amount"),
         CheckConstraint(f"status IN ({_values(DraftStatus)})", name="status_valid"),
         CheckConstraint(
             f"category_source IN ({_values(CategorySource)})", name="category_source_valid"

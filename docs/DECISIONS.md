@@ -206,3 +206,29 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - Drafts are only created for extractions made after migration 0004; older extractions have none (no backfill).
 - Deactivating a category doesn't touch drafts already using it; submission (Phase 5) must re-check.
 - There is no draft list endpoint yet; clients find a draft through its receipt.
+
+---
+
+## ADR-014 — Structured policy sets, multi-signal duplicate detection, deterministic decision
+**Status:** Accepted (2026-10-13)
+
+**Context:** Phase 4 needs versioned policy rules (FR-006), duplicate detection that uses more than one signal and no LLM judgment (FR-005), and one decision per expense (FR-007). Exit criteria: boundary tests on every configured threshold, and no way for the LLM to override a policy failure. Claims don't exist until Phase 5, and ADR-013 left a risk open: AI-chosen categories can be steered by receipt text.
+
+**Decision:**
+- **Policy sets** are organization data, not environment configuration. `POST /policy-sets` creates a complete set (1–100 rules) as a new `DRAFT` version of its name; sets and rules are never edited (triggers). Activation is explicit, admin-only, audited and idempotent; it retires the previous `ACTIVE` set in the same transaction (one active set per organization, partial unique index; policy administration serialized per organization with an advisory lock). A `RETIRED` set can be re-activated to roll back. Activation (and `POST /validate`) rejects rules that reference category codes the organization doesn't have.
+- **Rule types** (strict Pydantic schemas; unknown keys and types are rejected, nothing from configuration is executed): `CATEGORY_AMOUNT_LIMIT` (per-currency limit, `WARN` or `FAIL`, optional approver), `DISALLOWED_CATEGORY` (`FAIL`), `EXPENSE_AGE_LIMIT` (days, `WARN` or `FAIL`), `WEEKEND_OR_HOLIDAY` (configurable weekend days and holiday dates, `WARN` only), `APPROVAL_THRESHOLD` (per-currency, `MANAGER` or `FINANCE`, optionally per category). Limits are inclusive (strictly greater triggers); age exactly at the limit passes. Amounts are decimal strings, never JSON numbers.
+- **Fail safe.** A rule that lacks an input it needs (amount, category, date), or sees a currency it has no limit for, returns `WARN` (and keeps its approver), never `PASS`. There is no currency conversion.
+- **Not built:** receipt-required (every draft has a receipt today) and alcohol/entertainment flags (need reliable line-item classification). Per-category required fields stay in draft validation.
+- **Duplicates** are earlier drafts in the same organization (created before the subject, so the first copy stays clean). Signals: same receipt file (SHA-256), same receipt number (normalized), same employee, same merchant (normalized key, no fuzzy matching), same amount and currency, same date or within 3 days (`duplicate-detection-v1`). Strength: `DEFINITIVE` = same file; `HIGH` = receipt number + merchant, or employee + merchant + amount + same date; `MEDIUM` = merchant + amount within the window, by anyone (a shared bill claimed twice). Anything less is not a match. A finding shows the other draft's ID only to callers allowed to read that draft.
+- **Decision** (`decision-v1`) takes only deterministic facts: draft status, category source and active flag, the policy evaluation, the duplicate matches. `REJECT_RECOMMENDATION` on any `FAIL` or a `DEFINITIVE` duplicate. Otherwise `REVIEW` for any of: incomplete draft, no active policy, policy `WARN`, approval required, possible duplicate, **AI-sourced category** (ADR-013's open risk: the employee or a mapping must confirm it), deactivated category. Otherwise `AUTO_PROCESS`. All applicable reasons are recorded, not just the first.
+- **Assessments** (`POST /expense-drafts/{id}/assessments`) are synchronous and make no model call. Each run appends an immutable record with its rule results and duplicate findings, naming the draft version, policy set, evaluation date (UTC) and configuration versions; `GET .../assessment` returns the latest with `stale` set when the draft or the active set has changed since. The owner, finance and admin can assess; auditors read. Audit events carry codes and IDs, never amounts or merchant names.
+
+**Why:** Structured, immutable policy versions make every result traceable to the exact rules used. Evaluating every rule (no short-circuit) and recording all reasons gives reviewers the full picture. Keeping model output out of the decision's inputs is what makes "the LLM can't override a FAIL" structural rather than a prompt instruction.
+
+**Consequences:**
+- `AUTO_PROCESS` is only a recommendation; Phase 5 decides what it permits (REQUIREMENTS §6 leaves auto-approval open). Submission must run a fresh assessment rather than trust a stale one.
+- Without currency conversion, organizations need a limit for each currency they accept, or those expenses always go to review.
+- Duplicate candidates are prefiltered in SQL by file hash, raw receipt number, or exact amount; a receipt number formatted differently with a different amount is missed. Precision/recall are unmeasured until a duplicate evaluation set exists.
+- Dismissing or confirming a duplicate, and comparing against claims rather than drafts, arrive with Phase 5.
+- The evaluation date is UTC, so an age limit can be off by one day for employees far from UTC.
+

@@ -10,7 +10,7 @@
 - Soft deletion/retention strategy must be explicit for financial records.
 - Identifiers longer than 63 characters are truncated by PostgreSQL, so constraint and index names must stay under that.
 
-**Implementation status (Phase 3):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
+**Implementation status (Phase 4):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
 
 ## 2. Core Entities
 
@@ -166,62 +166,79 @@ One recommendation for a draft version (FR-004). Immutable (trigger `category_re
 
 Index: `(organization_id, draft_id, created_at)`; the API returns the latest by `draft_version`.
 
-### DuplicateCandidate
-- `id`
-- `organization_id`
-- `draft_id`
-- `candidate_claim_id`
-- `score`
-- `signals_json`
-- `status` (`POSSIBLE`, `CONFIRMED`, `DISMISSED`)
-- `created_at`
-
-### PolicySet
+### PolicySet (implemented, migration 0005)
+One complete version of an organization's policy (ADR-014). Created with all its rules and never edited: a change is a new version. Only the lifecycle columns change (trigger `policy_sets_guard`); rows are never deleted.
 - `id`
 - `organization_id`
 - `name`
-- `version`
-- `status` (`DRAFT`, `ACTIVE`, `RETIRED`)
-- `effective_from`
-- `created_at`
+- `version` (per organization and name, from 1)
+- `description`
+- `status` (`DRAFT`, `ACTIVE`, `RETIRED`; a `RETIRED` set can be re-activated)
+- `created_by_user_id`
+- `activated_at`, `activated_by_user_id`, `retired_at`
+- `created_at`, `updated_at`
 
 Unique:
 - `(organization_id, name, version)`
+- `(organization_id) WHERE status = 'ACTIVE'`: at most one active set per organization.
 
-### PolicyRule
-- `id`
-- `policy_set_id`
-- `rule_code`
-- `rule_type`
-- `priority`
-- `configuration_json`
-- `active`
-
-### PolicyEvaluation
+### PolicyRule (implemented, migration 0005)
+Immutable (trigger `policy_rules_immutable`).
 - `id`
 - `organization_id`
-- `draft_id` or `claim_id`
-- `policy_set_id`
-- `overall_status`
-- `evaluated_at`
+- `policy_set_id` (FK)
+- `position` (evaluation and display order)
+- `rule_code` (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`, unique within the set)
+- `rule_type` (`CATEGORY_AMOUNT_LIMIT`, `DISALLOWED_CATEGORY`, `EXPENSE_AGE_LIMIT`, `WEEKEND_OR_HOLIDAY`, `APPROVAL_THRESHOLD`)
+- `configuration_json` (the whole validated rule; schemas in `app/domain/policies/rules.py`; replaces `priority`/`active` from the sketch: order is `position`, and a rule is turned off by a new version without it)
 
-### PolicyRuleResult
-- `id`
-- `policy_evaluation_id`
-- `policy_rule_id`
-- `result` (`PASS`, `WARN`, `FAIL`)
-- `message`
-- `evidence_json`
-
-### ExpenseDecision
+### ExpenseAssessment (implemented, migration 0005)
+Policy evaluation, duplicate check and decision for one draft version, in one record (merges the `PolicyEvaluation` and `ExpenseDecision` sketches). Immutable (trigger); every run appends a new one.
 - `id`
 - `organization_id`
-- `draft_id`
+- `draft_id` (FK) + `draft_version` (the revision of that version holds the values evaluated)
+- `policy_set_id` (FK; null when no set was active) + `policy_status` (`PASS`/`WARN`/`FAIL`, the worst rule result; null together)
 - `decision` (`AUTO_PROCESS`, `REVIEW`, `REJECT_RECOMMENDATION`)
-- `reason_codes_json`
-- `explanation`
-- `configuration_version`
+- `reason_codes_json` (every applicable `DecisionReason`)
+- `required_approvals_json` (`MANAGER`, `FINANCE`)
+- `evaluation_date` (UTC date the date rules used)
+- `decision_config_version` (`decision-v1`), `duplicate_config_version` (`duplicate-detection-v1`)
+- `actor_type` + `actor_id`
 - `created_at`
+
+Index: `(organization_id, draft_id, created_at)`; the API returns the latest.
+
+### PolicyRuleResult (implemented, migration 0005)
+Immutable (trigger).
+- `id`
+- `organization_id`
+- `assessment_id` (FK)
+- `policy_rule_id` (FK)
+- `position`, `rule_code`, `rule_type` (copied for readability)
+- `result` (`PASS`, `WARN`, `FAIL`)
+- `reason_code` (e.g. `OVER_LIMIT`, `CURRENCY_NOT_COVERED`, `INPUT_MISSING`)
+- `message` (deterministic template; never receipt text)
+- `evidence_json` (compared values, e.g. amount, currency, limit)
+- `approval_level` (set on non-PASS results that need a specific approver)
+- `created_at`
+
+Unique: `(assessment_id, policy_rule_id)`.
+
+### DuplicateFinding (implemented, migration 0005)
+An earlier draft that matched (was `DuplicateCandidate`; `candidate_claim_id` becomes a claim reference in Phase 5). Immutable (trigger); dismissing or confirming one is a reviewer action recorded separately in Phase 5, so there is no `status` column.
+- `id`
+- `organization_id`
+- `assessment_id` (FK)
+- `draft_id` (FK) + `candidate_draft_id` (FK)
+- `position`
+- `strength` (`DEFINITIVE`, `HIGH`, `MEDIUM`; replaces a numeric `score`)
+- `signals_json` (`SAME_RECEIPT_FILE`, `SAME_RECEIPT_NUMBER`, `SAME_EMPLOYEE`, `SAME_MERCHANT`, `SAME_AMOUNT`, `SAME_DATE`, `NEAR_DATE`)
+- `day_difference`
+- `created_at`
+
+Unique: `(assessment_id, candidate_draft_id)`. Index: `(organization_id, candidate_draft_id)`.
+
+Duplicate lookups use `ix_expense_drafts_org_currency_amount`, `ix_receipt_extractions_org_receipt_number` and the existing `(organization_id, sha256)` receipt index.
 
 ### ExpenseClaim
 - `id`
@@ -345,9 +362,8 @@ Organization
         |
         +-- ExpenseDraft -- ExpenseDraftRevisions
               |-- CategoryRecommendations
-              |-- DuplicateCandidates
-              |-- PolicyEvaluation -- RuleResults
-              |-- ExpenseDecision
+              |-- ExpenseAssessments -- PolicyRuleResults (-> PolicyRules)
+              |                      \- DuplicateFindings (-> earlier ExpenseDraft)
               |
               +-- ExpenseClaim -- ApprovalRequests -- ApprovalActions
                                   |

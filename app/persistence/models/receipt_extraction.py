@@ -47,6 +47,8 @@ class ReceiptExtraction(Base):
             "receipt_id",
             "created_at",
         ),
+        # Duplicate detection looks up earlier receipts by number (Phase 4).
+        Index("ix_receipt_extractions_org_receipt_number", "organization_id", "receipt_number"),
         CheckConstraint(f"status IN ({_STATUSES})", name="status_valid"),
         CheckConstraint("currency ~ '^[A-Z]{3}$'", name="currency_iso"),
         CheckConstraint("tax_currency ~ '^[A-Z]{3}$'", name="tax_currency_iso"),

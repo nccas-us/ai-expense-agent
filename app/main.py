@@ -6,7 +6,14 @@ from fastapi import FastAPI
 
 from app.api.errors import install_error_handlers
 from app.api.middleware import request_id_middleware
-from app.api.routes import expense_categories, expense_drafts, health, receipts
+from app.api.routes import (
+    expense_assessments,
+    expense_categories,
+    expense_drafts,
+    health,
+    policy_sets,
+    receipts,
+)
 from app.config import Settings
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_db_engine, create_session_factory
@@ -44,5 +51,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(receipts.router, prefix=API_PREFIX)
     app.include_router(expense_drafts.router, prefix=API_PREFIX)
+    app.include_router(expense_assessments.router, prefix=API_PREFIX)
     app.include_router(expense_categories.router, prefix=API_PREFIX)
+    app.include_router(policy_sets.router, prefix=API_PREFIX)
     return app

@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.domain.errors import (
+    AssessmentNotAvailable,
     AuthenticationRequired,
     AuthorizationError,
     CategoryCodeExists,
@@ -19,6 +20,7 @@ from app.domain.errors import (
     InvalidInput,
     MerchantMappingExists,
     NotFound,
+    PolicySetInvalid,
     ReceiptTooLarge,
     StorageUnavailable,
     UnsupportedReceiptType,
@@ -28,10 +30,12 @@ _STATUS_BY_ERROR: dict[type[DomainError], int] = {
     InvalidInput: status.HTTP_422_UNPROCESSABLE_CONTENT,
     EmptyReceipt: status.HTTP_422_UNPROCESSABLE_CONTENT,
     InvalidCategory: status.HTTP_422_UNPROCESSABLE_CONTENT,
+    PolicySetInvalid: status.HTTP_422_UNPROCESSABLE_CONTENT,
     AuthenticationRequired: status.HTTP_401_UNAUTHORIZED,
     AuthorizationError: status.HTTP_403_FORBIDDEN,
     NotFound: status.HTTP_404_NOT_FOUND,
     ExtractionNotAvailable: status.HTTP_404_NOT_FOUND,
+    AssessmentNotAvailable: status.HTTP_404_NOT_FOUND,
     UnsupportedReceiptType: status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
     ReceiptTooLarge: status.HTTP_413_CONTENT_TOO_LARGE,
     IdempotencyKeyReused: status.HTTP_409_CONFLICT,
