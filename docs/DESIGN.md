@@ -239,6 +239,8 @@ class ExpenseExportAdapter(Protocol):
 
 Do not let ERP-specific fields leak into core expense domain models. Mapping belongs in the adapter.
 
+Implemented (ADR-016) as a synchronous port, like the AI providers: `ExpenseExportAdapter.export_claim(ApprovedExpenseClaim) -> ExportResult` in `app/integrations/accounting/base.py`. Per-category account codes travel in `category_external_mapping`, which comes from `expense_categories.external_mapping_json`.
+
 ## 12. Configuration
 Configuration classes:
 - Application settings.

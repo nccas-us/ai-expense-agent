@@ -34,6 +34,8 @@ Golden workflows:
 5. AI provider unavailable -> safe retry state.
 6. ERP unavailable -> approved claim preserved + export retry.
 
+Status (Phase 6, ADR-016): scenarios 1 and 6 are covered in `tests/integration/test_claim_exports.py` with the mock and scripted adapters: approval queues the export, transient failures retry with the same idempotency key, exhausted retries fail and notify finance, finance retries, a reclaimed job finishes exactly once (fencing), and there is one job per claim and target.
+
 ## 3. AI Evaluation Dataset
 **Implemented (Phase 2):** `evals/receipts_v1.json` holds 13 synthetic cases: clean receipts (restaurant, hotel, rideshare, office, invoice, retail discount), non-USD (EUR comma decimals, JPY zero-decimal, GBP, CAD inferred from a `$` receipt), a missing date, and three prompt-injection receipts. `evals/synthetic_pdf.py` renders each to a PDF at run time, so no binaries or real receipts are committed. Images (blurry/rotated photos, handwriting) and multi-page invoices aren't covered yet; they need permissioned or synthetic image fixtures.
 

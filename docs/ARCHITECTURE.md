@@ -140,6 +140,8 @@ APPROVED claim
   -> EXPORTED or EXPORT_FAILED
 ```
 
+As built (ADR-016): approval queues an `export_jobs` row in its transaction. The worker claims it with a lease, builds the canonical `ApprovedExpenseClaim`, calls the configured `ExpenseExportAdapter` outside any transaction with the idempotency key `expense-claim:{claim_id}`, and finishes only if its `lease_token` still matches. Retries use exponential backoff; a final failure sets `EXPORT_FAILED` and notifies finance, who can retry with `POST /claims/{id}/export`. Only the mock adapter exists.
+
 ## 5. AI Boundary
 All provider-specific implementation lives behind interfaces.
 
@@ -184,7 +186,7 @@ EXPORTED
 
 Transitions must occur through service methods that enforce authorization and invariants.
 
-As built (ADR-015): `DRAFT`/`NEEDS_INFO`/`READY` above are draft states (`expense_drafts.status` is `NEEDS_INFO` or `READY`). Claims start at `PENDING_APPROVAL` and move to `APPROVED`, `REJECTED` (final) or back to `NEEDS_INFO` when an approver asks a question; resubmission returns them to `PENDING_APPROVAL`. Lock order across submission, approval and reassignment: draft, approver assignment, claim, approval request.
+As built (ADR-015): `DRAFT`/`NEEDS_INFO`/`READY` above are draft states (`expense_drafts.status` is `NEEDS_INFO` or `READY`). Claims start at `PENDING_APPROVAL` and move to `APPROVED`, `REJECTED` (final) or back to `NEEDS_INFO` when an approver asks a question; resubmission returns them to `PENDING_APPROVAL`. Lock order across submission, approval and reassignment: draft, approver assignment, claim, approval request, export job. Export states (ADR-016): `APPROVED → EXPORT_PENDING → EXPORTED | EXPORT_FAILED`, and `EXPORT_FAILED → EXPORT_PENDING` on retry.
 
 ## 7. Data Storage
 ### PostgreSQL
@@ -240,7 +242,7 @@ The API and worker can initially be the same codebase deployed as separate proce
 ## 11. Failure Strategy
 - LLM unavailable: processing enters retry/error state; original receipt remains safe.
 - Invalid LLM output: schema rejection + bounded retry, then human review.
-- ERP unavailable: claim remains approved; export retries separately.
+- ERP unavailable: claim remains approved; export retries separately. Implemented: the claim sits in `EXPORT_PENDING` (or `EXPORT_FAILED` after the retry budget) and its approval is never undone (ADR-016).
 - Duplicate uncertainty: route to review, never automatically discard.
 - Policy service error: fail closed into review, not auto-process. Implemented as: no active policy set, a missing input, or an uncovered currency all yield `REVIEW` (ADR-014).
 

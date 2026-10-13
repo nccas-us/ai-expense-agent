@@ -81,7 +81,7 @@ Audit trail + status
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
-Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) are implemented; see `docs/ROADMAP.md` for what comes next.
+Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) and the vendor-neutral part of Phase 6 (export of approved claims, mock adapter) are implemented; see `docs/ROADMAP.md` for what comes next.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
@@ -125,6 +125,10 @@ curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1
 curl -H "Authorization: Bearer dev-approver-token" localhost:8000/api/v1/approvals/inbox
 curl -X POST -H "Authorization: Bearer dev-approver-token" -H "Content-Type: application/json" \
      -d '{"comment": "Fine"}' localhost:8000/api/v1/approval-requests/<approval_request_id>/approve
+
+# approval queued the export (EXPORT_ADAPTER=mock); the worker sends it, then the claim is EXPORTED
+python -m app.worker --once
+curl -H "Authorization: Bearer dev-finance-token" localhost:8000/api/v1/claims/<claim_id>
 pytest
 ```
 

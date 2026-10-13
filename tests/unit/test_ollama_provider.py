@@ -240,7 +240,11 @@ class TestSettings:
 
     def test_ollama_allowed_in_production(self) -> None:
         Settings(
-            _env_file=None, database_url=self.DB_URL, app_env="production", ai_provider="ollama"
+            _env_file=None,
+            database_url=self.DB_URL,
+            app_env="production",
+            ai_provider="ollama",
+            export_adapter="none",
         )
 
     def test_lease_must_outlive_ollama_timeout(self) -> None:

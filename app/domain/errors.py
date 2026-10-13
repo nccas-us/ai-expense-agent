@@ -128,3 +128,9 @@ class ApproverNotConfigured(DomainError):
 
 class InvalidStateTransition(DomainError):
     code = "INVALID_STATE_TRANSITION"
+
+
+class ExportNotConfigured(DomainError):
+    """EXPORT_ADAPTER=none: this deployment exports nothing."""
+
+    code = "EXPORT_NOT_CONFIGURED"

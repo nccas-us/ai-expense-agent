@@ -55,6 +55,7 @@ from app.persistence.repositories.audit_events import AuditEventRepository
 from app.persistence.repositories.expense_assessments import ExpenseAssessmentRepository
 from app.persistence.repositories.expense_claims import ExpenseClaimRepository
 from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
+from app.persistence.repositories.export_jobs import ExportJobRepository
 from app.security.authorization import (
     can_act_on_approval,
     can_submit_expense_draft,
@@ -104,6 +105,15 @@ class ClaimAssessmentView:
 
 
 @dataclass(frozen=True)
+class ClaimExportView:
+    export_job_id: uuid.UUID
+    adapter_type: str
+    status: str
+    external_reference: str | None
+    last_error_code: str | None
+
+
+@dataclass(frozen=True)
 class ClaimView:
     claim_id: uuid.UUID
     draft_id: uuid.UUID
@@ -124,6 +134,7 @@ class ClaimView:
     assessment: ClaimAssessmentView | None
     # Only on single-claim reads.
     approvals: list[ApprovalRequestView] | None
+    export: ClaimExportView | None
     submitted_at: datetime
     decided_at: datetime | None
     created_at: datetime
@@ -490,7 +501,17 @@ def claim_view(
     org = claim.organization_id
     approvals: list[ApprovalRequestView] | None = None
     assessment_view: ClaimAssessmentView | None = None
+    export_view: ClaimExportView | None = None
     if detail:
+        job = ExportJobRepository(claims.session).latest_for_claim(org, claim.id)
+        if job is not None:
+            export_view = ClaimExportView(
+                export_job_id=job.id,
+                adapter_type=job.adapter_type,
+                status=job.status,
+                external_reference=job.external_reference,
+                last_error_code=job.last_error_code,
+            )
         actions_by_request: dict[uuid.UUID, list[ApprovalActionView]] = {}
         for action in claims.actions(org, claim.id):
             actions_by_request.setdefault(action.approval_request_id, []).append(
@@ -549,6 +570,7 @@ def claim_view(
         routing_config_version=claim.routing_config_version,
         assessment=assessment_view,
         approvals=approvals,
+        export=export_view,
         submitted_at=claim.submitted_at,
         decided_at=claim.decided_at,
         created_at=claim.created_at,
@@ -557,7 +579,9 @@ def claim_view(
 
 
 class ApprovalService:
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, export_adapter: str | None = None) -> None:
+        # The configured export target; final approval queues the export (ADR-016).
+        self._export_adapter = export_adapter
         self._session = session
         self._claims = ExpenseClaimRepository(session)
         self._assessments = ExpenseAssessmentRepository(session)
@@ -724,6 +748,19 @@ class ApprovalService:
         self._workflow.notify(
             claim, NotificationEvent.CLAIM_APPROVED, now, user_id=claim.employee_user_id
         )
+        if self._export_adapter is not None:
+            # Imported here: claim_exports builds on this module's workflow helpers.
+            from app.services.claim_exports import queue_export
+
+            queue_export(
+                self._session,
+                claim,
+                self._export_adapter,
+                actor_type=ActorType.USER,
+                actor_id=principal.user_id,
+                request_id=request_id,
+                now=now,
+            )
 
     def _approved_earlier_step(
         self,

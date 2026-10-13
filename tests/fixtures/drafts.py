@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi.testclient import TestClient
 from httpx2 import Response
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from app.ai.categorizer import ExpenseCategorizer
@@ -17,9 +17,15 @@ from app.domain.processing.jobs import JobType
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_session_factory
-from app.persistence.models import AuditEvent, ExpenseDraftRevision, ProcessingJob
+from app.persistence.models import (
+    AuditEvent,
+    ExpenseDraftRevision,
+    NotificationOutbox,
+    ProcessingJob,
+)
 from app.services.categorization import CategorizationJobPolicy, ExpenseCategorizationJobRunner
 from app.services.extraction import ExtractionJobPolicy, JobOutcome, ReceiptExtractionJobRunner
+from app.services.notifications import NotificationDispatcher, NotificationPolicy
 from tests.conftest import ADMIN_A, EMPLOYEE_A, TestIdentity
 from tests.fixtures import receipt_files
 from tests.fixtures.ai import (
@@ -209,3 +215,92 @@ class AssessmentHarness(Harness):
             f"/api/v1/expense-drafts/{draft_id}/assessment", headers=who.headers
         )
         return response
+
+
+class ClaimHarness(AssessmentHarness):
+    categories: dict[str, uuid.UUID]
+
+    def dispatcher(self, notifier: Any, policy: NotificationPolicy | None = None) -> Any:
+        # Outbox rows are stamped with the real clock; start the fake one just after them.
+        self.clock.now = datetime.now(UTC) + timedelta(seconds=1)
+        return NotificationDispatcher(
+            create_session_factory(self.engine),
+            notifier,
+            policy or NotificationPolicy(),
+            clock=self.clock,
+        )
+
+    def assign(
+        self, employee: TestIdentity, approver: TestIdentity, who: TestIdentity = ADMIN_A
+    ) -> Response:
+        response: Response = self.client.put(
+            f"/api/v1/approver-assignments/{employee.identity.user_id}",
+            json={"approver_user_id": str(approver.identity.user_id)},
+            headers=who.headers,
+        )
+        return response
+
+    def submit(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
+        response: Response = self.client.post(
+            f"/api/v1/expense-drafts/{draft_id}/submit", headers=who.headers
+        )
+        return response
+
+    def submitted(
+        self, category: str = "MEALS", who: TestIdentity = EMPLOYEE_A, **kw: Any
+    ) -> dict[str, Any]:
+        draft_id = self.ready_draft(self.categories[category], who, **kw)
+        response = self.submit(draft_id, who)
+        assert response.status_code == 201, response.text
+        body: dict[str, Any] = response.json()
+        return body
+
+    def act(
+        self,
+        request_id: str,
+        action: str,
+        who: TestIdentity,
+        body: dict[str, Any] | None = None,
+    ) -> Response:
+        if body is None:
+            body = {"reject": {"reason_code": "NOT_BUSINESS_RELATED"}}.get(action, {})
+            if action == "request-info":
+                body = {"question": "Which client was this for?"}
+        response: Response = self.client.post(
+            f"/api/v1/approval-requests/{request_id}/{action}", json=body, headers=who.headers
+        )
+        return response
+
+    def claim(self, claim_id: str, who: TestIdentity = EMPLOYEE_A) -> Response:
+        response: Response = self.client.get(f"/api/v1/claims/{claim_id}", headers=who.headers)
+        return response
+
+    def inbox(self, who: TestIdentity) -> list[dict[str, Any]]:
+        response = self.client.get("/api/v1/approvals/inbox", headers=who.headers)
+        assert response.status_code == 200, response.text
+        items: list[dict[str, Any]] = response.json()
+        return items
+
+    def count(self, model: type[Any]) -> int:
+        with Session(self.engine) as session:
+            return int(session.scalar(select(func.count()).select_from(model)) or 0)
+
+    def outbox(self) -> list[NotificationOutbox]:
+        with Session(self.engine) as session:
+            return list(
+                session.scalars(
+                    select(NotificationOutbox).order_by(
+                        NotificationOutbox.created_at, NotificationOutbox.id
+                    )
+                )
+            )
+
+    def claim_events(self, claim_id: str) -> list[AuditEvent]:
+        with Session(self.engine) as session:
+            return list(
+                session.scalars(
+                    select(AuditEvent)
+                    .where(AuditEvent.entity_id == uuid.UUID(claim_id))
+                    .order_by(AuditEvent.created_at, AuditEvent.id)
+                )
+            )

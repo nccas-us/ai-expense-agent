@@ -105,6 +105,7 @@ Implemented (ADR-007, ADR-013, ADR-014, ADR-015):
 - Expense categories: readable by the whole organization, written by `ADMIN` only. Merchant mappings: readable by `ADMIN`, `FINANCE` and `AUDITOR`, written by `ADMIN`.
 - Policy sets: readable by `ADMIN`, `FINANCE` and `AUDITOR`; created, validated and activated by `ADMIN` only. Employees see the rules that affected them through their assessments.
 - Claims: visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step of the claim was ever assigned to (they keep read access to what they decided). Only the owner submits. Audit history per claim: `FINANCE`, `ADMIN`, `AUDITOR`. Approver assignments: written by `ADMIN`, read by `ADMIN`, `FINANCE`, `AUDITOR`.
+- Exports: requested or retried by `FINANCE` or `ADMIN`; export jobs read by `FINANCE`, `ADMIN`, `AUDITOR` (ADR-016). The external reference shown on claims is the target's entry ID, never a credential. Real connector credentials will come from the environment or a secret manager, and are read only by the worker.
 - Approvers can't read the employee's draft, receipt or extraction; they see the claim and its assessment. Notifications carry IDs only, and the log adapter logs IDs only.
 - Assessments: run by the owning employee, `FINANCE` or `ADMIN` (they write evidence, so `AUDITOR` only reads); read by whoever can read the draft. A duplicate finding shows the other draft's ID only to callers who can read that draft, so an employee learns that a matching expense exists but not whose it is.
 

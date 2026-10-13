@@ -6,6 +6,8 @@ class NotificationEvent(StrEnum):
     INFO_REQUESTED = "INFO_REQUESTED"
     CLAIM_APPROVED = "CLAIM_APPROVED"
     CLAIM_REJECTED = "CLAIM_REJECTED"
+    # To the FINANCE pool: an approved claim could not be exported (FR-012).
+    EXPORT_FAILED = "EXPORT_FAILED"
 
 
 class NotificationStatus(StrEnum):

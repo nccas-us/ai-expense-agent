@@ -18,6 +18,7 @@ def test_reads_values_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LOG_LEVEL", "WARNING")
     monkeypatch.setenv("AI_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_MODEL", "claude-test-model")
+    monkeypatch.setenv("EXPORT_ADAPTER", "none")
 
     settings = Settings(_env_file=None)
 
@@ -26,6 +27,7 @@ def test_reads_values_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings.log_level == "WARNING"
     assert settings.ai_provider == "anthropic"
     assert settings.anthropic_model == "claude-test-model"
+    assert settings.export_adapter == "none"
 
 
 def test_database_password_not_exposed_in_repr() -> None:
@@ -58,6 +60,21 @@ def test_ai_provider_defaults_to_offline_mock() -> None:
 def test_refuses_mock_ai_provider_in_production() -> None:
     with pytest.raises(ValidationError, match="AI_PROVIDER=mock"):
         Settings(_env_file=None, database_url=DB_URL, app_env="production", ai_provider="mock")
+
+
+def test_export_defaults_to_offline_mock() -> None:
+    assert Settings(_env_file=None, database_url=DB_URL).export_adapter == "mock"
+
+
+def test_refuses_mock_export_in_production() -> None:
+    with pytest.raises(ValidationError, match="EXPORT_ADAPTER=mock"):
+        Settings(
+            _env_file=None,
+            database_url=DB_URL,
+            app_env="production",
+            ai_provider="anthropic",
+            export_adapter="mock",
+        )
 
 
 def test_anthropic_api_key_not_exposed_in_repr() -> None:

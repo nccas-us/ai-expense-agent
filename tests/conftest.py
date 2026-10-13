@@ -133,6 +133,7 @@ def migrated_postgres_url(postgres_url: str) -> str:
 
 # Every application table; TRUNCATE takes them together, so FK order doesn't matter.
 _TABLES = (
+    "export_jobs",
     "notification_outbox",
     "approval_actions",
     "approval_requests",
@@ -181,6 +182,8 @@ def api_settings(migrated_postgres_url: str, storage_root: Path) -> Settings:
         storage_local_root=storage_root,
         max_upload_bytes=64 * 1024,
         dev_auth_tokens=DEV_AUTH_TOKENS,
+        # Export tests opt in with their own settings (tests/integration/test_claim_exports.py).
+        export_adapter="none",
     )
 
 

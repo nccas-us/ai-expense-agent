@@ -10,7 +10,7 @@
 - Soft deletion/retention strategy must be explicit for financial records.
 - Identifiers longer than 63 characters are truncated by PostgreSQL, so constraint and index names must stay under that.
 
-**Implementation status (Phase 5):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014); `approver_assignments`, `expense_claims`, `approval_requests`, `approval_actions` and `notification_outbox` in `0006` (ADR-015). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
+**Implementation status (Phase 6):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014); `approver_assignments`, `expense_claims`, `approval_requests`, `approval_actions` and `notification_outbox` in `0006` (ADR-015); `export_jobs` in `0007` (ADR-016). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
 
 ## 2. Core Entities
 
@@ -255,7 +255,7 @@ The submitted expense: the draft's values copied at the latest submission. One p
 - `organization_id`
 - `employee_user_id`
 - `draft_id` (FK, **unique**), `receipt_id` (FK)
-- `status` (`PENDING_APPROVAL`, `NEEDS_INFO`, `APPROVED`, `REJECTED`; export states come in Phase 6)
+- `status` (`PENDING_APPROVAL`, `NEEDS_INFO`, `APPROVED`, `REJECTED`, `EXPORT_PENDING`, `EXPORTED`, `EXPORT_FAILED`; migration 0007 added the export states)
 - `submission_number` (≥ 1)
 - `draft_version`, `assessment_id` (FK; was `decision_id`), `decision` (copied from the assessment)
 - `approval_plan_json` (e.g. `["MANAGER", "FINANCE"]`), `routing_config_version` (`approval-routing-v1`)
@@ -294,7 +294,7 @@ Immutable (trigger `approval_actions_immutable`).
 Written in the same transaction as the change it reports; delivered by the worker (at least once). IDs only, no claim content.
 - `id`
 - `organization_id`
-- `event_type` (`APPROVAL_REQUESTED`, `INFO_REQUESTED`, `CLAIM_APPROVED`, `CLAIM_REJECTED`)
+- `event_type` (`APPROVAL_REQUESTED`, `INFO_REQUESTED`, `CLAIM_APPROVED`, `CLAIM_REJECTED`, `EXPORT_FAILED`)
 - `recipient_user_id` **or** `recipient_role`
 - `claim_id` (FK), `approval_request_id` (FK, nullable)
 - `status` (`PENDING`, `SENT`, `FAILED`), `attempt_count`, `available_at`, `last_error_code`, `sent_at`
@@ -302,21 +302,25 @@ Written in the same transaction as the change it reports; delivered by the worke
 
 Index: `(status, available_at)`.
 
-### ExportJob
+### ExportJob (implemented, migration 0007)
+Export of one approved claim to one target (ADR-016). Leased and fenced like `ProcessingJob`.
 - `id`
 - `organization_id`
-- `claim_id`
-- `adapter_type`
-- `idempotency_key`
-- `status`
-- `attempt_count`
-- `external_reference`
+- `claim_id` (FK)
+- `adapter_type` (e.g. `mock`)
+- `idempotency_key` (`expense-claim:{claim_id}`; sent on every attempt)
+- `status` (`PENDING`, `RUNNING`, `RETRY_WAIT`, `SUCCEEDED`, `FAILED`)
+- `attempt_count`, `available_at`, `locked_at`
+- `lease_token` (the running attempt's fencing token)
+- `external_reference` (set exactly when `SUCCEEDED`)
 - `last_error_code`
-- `created_at`
-- `updated_at`
+- `completed_at`
+- `created_at`, `updated_at`
 
 Unique:
-- `(organization_id, adapter_type, idempotency_key)`
+- `(organization_id, adapter_type, idempotency_key)`: one export per claim and target.
+
+Index: `(adapter_type, status, available_at)` for the worker; `(organization_id, claim_id)`.
 
 ### AuditEvent
 - `id`

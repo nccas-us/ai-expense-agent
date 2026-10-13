@@ -70,7 +70,11 @@ class TestDevAuthSettings:
 
     def test_production_without_dev_tokens_is_allowed(self) -> None:
         settings = Settings(
-            _env_file=None, app_env="production", database_url=DB_URL, ai_provider="anthropic"
+            _env_file=None,
+            app_env="production",
+            database_url=DB_URL,
+            ai_provider="anthropic",
+            export_adapter="none",
         )
         assert settings.dev_auth_tokens == {}
 
