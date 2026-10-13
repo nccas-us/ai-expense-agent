@@ -1,7 +1,7 @@
 """Background worker: `python -m app.worker` (poll forever) or `--once` (drain due jobs, then
-exit). Runs receipt extraction (ADR-010) and AI expense categorization (ADR-013) jobs, and
-delivers notifications from the outbox (ADR-015). Run as a separate process from the API;
-several workers may run concurrently."""
+exit). Runs receipt extraction (ADR-010) and AI expense categorization (ADR-013) jobs, exports
+approved claims (ADR-016) and delivers notifications from the outbox (ADR-015). Run as a
+separate process from the API; several workers may run concurrently."""
 
 import argparse
 import logging
@@ -17,10 +17,12 @@ from app.ai.providers.factory import build_ai_provider
 from app.config import Settings
 from app.domain.expenses.categories import DEFAULT_CATEGORIZATION
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
+from app.integrations.accounting.factory import build_export_adapter
 from app.integrations.notifications.log import LogNotifier
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_db_engine, create_session_factory
 from app.services.categorization import CategorizationJobPolicy, ExpenseCategorizationJobRunner
+from app.services.claim_exports import ExportJobPolicy, ExportJobRunner
 from app.services.extraction import ExtractionJobPolicy, ReceiptExtractionJobRunner
 from app.services.notifications import NotificationDispatcher
 
@@ -62,8 +64,23 @@ def build_runners(settings: Settings) -> list[JobRunner]:
     )
     # The only notifier so far; a real channel (email, chat) replaces it in production.
     notifications = NotificationDispatcher(session_factory, LogNotifier())
-    # Extraction first: a successful extraction may enqueue a categorization job.
-    return [extraction, categorization, notifications]
+    runners: list[JobRunner] = [extraction, categorization]
+    if settings.export_adapter != "none":
+        runners.append(
+            ExportJobRunner(
+                session_factory,
+                build_export_adapter(settings.export_adapter),
+                ExportJobPolicy(
+                    max_attempts=settings.export_max_attempts,
+                    retry_base_seconds=settings.export_retry_base_seconds,
+                    lease_seconds=settings.export_lease_seconds,
+                ),
+            )
+        )
+    # Notifications last: earlier runners may enqueue them. Extraction first: it may enqueue
+    # a categorization job.
+    runners.append(notifications)
+    return runners
 
 
 def drain(runners: Sequence[JobRunner], stop: threading.Event) -> int:
@@ -90,7 +107,9 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings()
     logging.basicConfig(level=settings.log_level)
     runners = build_runners(settings)
-    logger.info("Worker started (provider: %s)", settings.ai_provider)
+    logger.info(
+        "Worker started (provider: %s, export: %s)", settings.ai_provider, settings.export_adapter
+    )
 
     stop = threading.Event()
 

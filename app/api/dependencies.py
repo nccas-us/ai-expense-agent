@@ -15,6 +15,7 @@ from app.integrations.storage.base import ObjectStorage
 from app.security.authentication import Authenticator
 from app.security.principal import Principal
 from app.services.approver_assignments import ApproverAssignmentService
+from app.services.claim_exports import ClaimExportService
 from app.services.expense_assessments import ExpenseAssessmentService
 from app.services.expense_categories import ExpenseCategoryService
 from app.services.expense_claims import ApprovalService, ExpenseClaimService
@@ -112,10 +113,22 @@ def get_expense_claim_service(
     return ExpenseClaimService(session)
 
 
+def _export_adapter(settings: Settings) -> str | None:
+    return None if settings.export_adapter == "none" else settings.export_adapter
+
+
 def get_approval_service(
     session: Annotated[Session, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> ApprovalService:
-    return ApprovalService(session)
+    return ApprovalService(session, export_adapter=_export_adapter(settings))
+
+
+def get_claim_export_service(
+    session: Annotated[Session, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ClaimExportService:
+    return ClaimExportService(session, _export_adapter(settings))
 
 
 def get_approver_assignment_service(

@@ -15,6 +15,7 @@ from app.persistence.models.expense_claim import (
     ExpenseClaim,
 )
 from app.persistence.models.expense_draft import ExpenseDraft, ExpenseDraftRevision
+from app.persistence.models.export_job import ExportJob
 from app.persistence.models.notification import NotificationOutbox
 from app.persistence.models.policy_set import PolicyRule, PolicySet
 from app.persistence.models.processing_job import ProcessingJob
@@ -33,6 +34,7 @@ __all__ = [
     "ExpenseClaim",
     "ExpenseDraft",
     "ExpenseDraftRevision",
+    "ExportJob",
     "MerchantCategoryMapping",
     "NotificationOutbox",
     "PolicyRule",

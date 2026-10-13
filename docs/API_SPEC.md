@@ -36,6 +36,7 @@ Error codes in use:
 | 403 | `FORBIDDEN` | Role can never perform the action |
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
 | 409 | `DRAFT_LOCKED` | Draft's claim is pending or decided (`details.claim_id`, `details.claim_status`) |
+| 409 | `EXPORT_NOT_CONFIGURED` | `EXPORT_ADAPTER=none`: this deployment doesn't export |
 | 409 | `INVALID_STATE_TRANSITION` | Approval step no longer pending, or the claim can't make that move (`details.status`) |
 | 404 | `ASSESSMENT_NOT_AVAILABLE` | Draft is visible to the caller but has never been assessed |
 | 404 | `EXTRACTION_NOT_AVAILABLE` | Receipt is visible to the caller but has no extraction yet (`details.processing_status`) |
@@ -293,7 +294,8 @@ Visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step
   "submitted_at": "...", "decided_at": null, "created_at": "...", "updated_at": "..."
 }
 ```
-- `status`: `PENDING_APPROVAL`, `NEEDS_INFO` (an approver asked a question; edit the draft and resubmit), `APPROVED`, `REJECTED` (final). Export states arrive in Phase 6.
+- `status`: `PENDING_APPROVAL`, `NEEDS_INFO` (an approver asked a question; edit the draft and resubmit), `APPROVED`, `REJECTED` (final), then `EXPORT_PENDING`, `EXPORTED` or `EXPORT_FAILED` (§10).
+- `export`: the latest export job, or `null` (single-claim reads only).
 - `approvals` lists every step of every submission. `CANCELLED` steps were moved to a new approver.
 
 ### GET `/claims/{claim_id}/assessment`
@@ -390,14 +392,24 @@ The set with `rules[]` (`rule_id`, `position`, `rule_code`, `rule_type`, `config
 ### POST `/policy-sets/{id}/activate`
 Makes the set `ACTIVE` and retires the previously active one, in one audited transaction. Activating the active set is a no-op; a `RETIRED` set can be re-activated. `422 POLICY_SET_INVALID` (with `details.errors` as above) when validation fails.
 
-## 10. ERP/Accounting Export
-Finance/system role.
+## 10. ERP/Accounting Export (implemented)
+ADR-016. With `EXPORT_ADAPTER=mock` (development), final approval queues the export automatically and the worker sends it. With `EXPORT_ADAPTER=none`, approved claims stay `APPROVED`.
 
 ### POST `/claims/{claim_id}/export`
-Creates or returns an idempotent export job.
+`FINANCE` or `ADMIN` (others who can see the claim: `403`). Queues an `APPROVED` claim or retries an `EXPORT_FAILED` one: `202` with the job, claim → `EXPORT_PENDING`. A pending or exported claim returns its job unchanged (`200`). Other states: `409 INVALID_STATE_TRANSITION`. No adapter configured: `409 EXPORT_NOT_CONFIGURED`.
+```json
+{
+  "export_job_id": "uuid", "claim_id": "uuid", "adapter_type": "mock",
+  "status": "SUCCEEDED", "attempt_count": 1,
+  "external_reference": "MOCK-1A2B3C4D5E6F7A8B", "last_error_code": null,
+  "completed_at": "...", "created_at": "...", "updated_at": "..."
+}
+```
+- `status`: `PENDING`, `RUNNING`, `RETRY_WAIT`, `SUCCEEDED`, `FAILED`. Every attempt sends the idempotency key `expense-claim:{claim_id}`, so a retry never creates a second entry in the target.
+- `last_error_code`: `EXPORT_UNAVAILABLE` (retried), `EXPORT_REJECTED` or an adapter's own code (not retried), `LEASE_EXPIRED`, `INTERNAL_ERROR`.
 
 ### GET `/export-jobs/{job_id}`
-Returns export status and safe external reference.
+`FINANCE`, `ADMIN`, `AUDITOR`; everyone else `404`. Same shape as above. The claim's latest export also shows as `export` on `GET /claims/{id}` (`export_job_id`, `adapter_type`, `status`, `external_reference`, `last_error_code`).
 
 ## 11. Audit
 ### GET `/claims/{claim_id}/audit-events` (implemented)

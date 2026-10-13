@@ -52,6 +52,13 @@ class TestLifecycle:
             (ClaimStatus.APPROVED, ClaimStatus.REJECTED, False),
             (ClaimStatus.APPROVED, ClaimStatus.PENDING_APPROVAL, False),
             (ClaimStatus.REJECTED, ClaimStatus.PENDING_APPROVAL, False),
+            (ClaimStatus.APPROVED, ClaimStatus.EXPORT_PENDING, True),
+            (ClaimStatus.EXPORT_PENDING, ClaimStatus.EXPORTED, True),
+            (ClaimStatus.EXPORT_PENDING, ClaimStatus.EXPORT_FAILED, True),
+            (ClaimStatus.EXPORT_FAILED, ClaimStatus.EXPORT_PENDING, True),  # retry
+            (ClaimStatus.EXPORTED, ClaimStatus.EXPORT_PENDING, False),  # never twice
+            (ClaimStatus.REJECTED, ClaimStatus.EXPORT_PENDING, False),
+            (ClaimStatus.PENDING_APPROVAL, ClaimStatus.EXPORT_PENDING, False),
         ],
     )
     def test_transitions(
@@ -67,6 +74,9 @@ class TestLifecycle:
             (ClaimStatus.PENDING_APPROVAL, False),
             (ClaimStatus.APPROVED, False),
             (ClaimStatus.REJECTED, False),
+            (ClaimStatus.EXPORT_PENDING, False),
+            (ClaimStatus.EXPORTED, False),
+            (ClaimStatus.EXPORT_FAILED, False),
         ],
     )
     def test_draft_editable(self, status: ClaimStatus | None, editable: bool) -> None:

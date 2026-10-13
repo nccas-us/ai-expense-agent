@@ -1,8 +1,8 @@
 """Expense claim lifecycle (FR-008, ADR-015).
 
 A claim is the submitted form of a READY draft. Draft states (NEEDS_INFO, READY) live on the
-draft; claim states start at submission. Export states (EXPORT_PENDING, EXPORTED,
-EXPORT_FAILED) arrive with Phase 6.
+draft; claim states start at submission. After approval, the export states track the claim's
+transfer to the accounting system (ADR-016); a failed export can be retried.
 """
 
 from enum import StrEnum
@@ -14,6 +14,9 @@ class ClaimStatus(StrEnum):
     NEEDS_INFO = "NEEDS_INFO"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+    EXPORT_PENDING = "EXPORT_PENDING"
+    EXPORTED = "EXPORTED"
+    EXPORT_FAILED = "EXPORT_FAILED"
 
 
 # None is "no claim yet".
@@ -23,8 +26,11 @@ _TRANSITIONS: dict[ClaimStatus | None, frozenset[ClaimStatus]] = {
         {ClaimStatus.NEEDS_INFO, ClaimStatus.APPROVED, ClaimStatus.REJECTED}
     ),
     ClaimStatus.NEEDS_INFO: frozenset({ClaimStatus.PENDING_APPROVAL}),
-    ClaimStatus.APPROVED: frozenset(),
+    ClaimStatus.APPROVED: frozenset({ClaimStatus.EXPORT_PENDING}),
     ClaimStatus.REJECTED: frozenset(),
+    ClaimStatus.EXPORT_PENDING: frozenset({ClaimStatus.EXPORTED, ClaimStatus.EXPORT_FAILED}),
+    ClaimStatus.EXPORTED: frozenset(),
+    ClaimStatus.EXPORT_FAILED: frozenset({ClaimStatus.EXPORT_PENDING}),
 }
 
 

@@ -63,6 +63,14 @@ class Settings(BaseSettings):
     extraction_lease_seconds: int = Field(default=600, ge=30, le=86_400)
     worker_poll_interval_seconds: float = Field(default=2.0, gt=0, le=60)
 
+    # Accounting/ERP export (ADR-016). "none" leaves approved claims at APPROVED; "mock"
+    # accepts everything offline and is refused in production. Read by the API (to queue
+    # exports) and the worker (to run them).
+    export_adapter: Literal["none", "mock"] = "mock"
+    export_max_attempts: int = Field(default=5, ge=1, le=20)
+    export_retry_base_seconds: int = Field(default=60, ge=1, le=3600)
+    export_lease_seconds: int = Field(default=300, ge=30, le=86_400)
+
     @model_validator(mode="after")
     def _forbid_dev_auth_in_production(self) -> Self:
         if self.app_env == "production" and self.dev_auth_tokens:
@@ -73,6 +81,12 @@ class Settings(BaseSettings):
     def _forbid_mock_ai_in_production(self) -> Self:
         if self.app_env == "production" and self.ai_provider == "mock":
             raise ValueError("AI_PROVIDER=mock must not be used when APP_ENV=production.")
+        return self
+
+    @model_validator(mode="after")
+    def _forbid_mock_export_in_production(self) -> Self:
+        if self.app_env == "production" and self.export_adapter == "mock":
+            raise ValueError("EXPORT_ADAPTER=mock must not be used when APP_ENV=production.")
         return self
 
     @model_validator(mode="after")

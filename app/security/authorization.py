@@ -108,3 +108,15 @@ def can_act_on_approval(
 
 def can_view_claim_audit(principal: Principal) -> bool:
     return can_view_claims_org_wide(principal)
+
+
+# Export moves money-relevant data into the books: finance and admin only.
+_EXPORTERS = frozenset({Role.FINANCE, Role.ADMIN})
+
+
+def can_request_export(principal: Principal) -> bool:
+    return principal.has_any_role(_EXPORTERS)
+
+
+def can_view_exports(principal: Principal) -> bool:
+    return can_view_claims_org_wide(principal)

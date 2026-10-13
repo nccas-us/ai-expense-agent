@@ -259,3 +259,26 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - Approved claims stop at `APPROVED`; export (`EXPORT_PENDING`…) is Phase 6.
 - Auto-approval, department rules, delegation and escalation timeouts are not built.
 
+---
+
+## ADR-016 — Vendor-neutral claim export with idempotent, fenced export jobs
+**Status:** Accepted (2026-10-13)
+
+**Context:** Phase 6 exports approved claims to an accounting/ERP system without coupling the domain to a vendor (FR-011): an adapter interface, a mock adapter, a retryable export job, idempotency and external references. The first real connector (ERPNext/Frappe or QuickBooks Online) is an open product decision (REQUIREMENTS §6) and needs a target account to test against.
+
+**Decision:**
+- **Port.** `ExpenseExportAdapter.export_claim(ApprovedExpenseClaim) -> ExportResult` (`app/integrations/accounting/`), synchronous like the AI providers. The canonical claim carries the claim's copied values, the category code and name, the receipt ID and hash, the approval time and an idempotency key. Vendor fields stay out of the domain: per-category account mappings live in `expense_categories.external_mapping_json` and pass through untouched. Errors: `ExportUnavailable` (retried) and `ExportRejected` (not retried), each with a stable code.
+- **Idempotency.** Key `expense-claim:{claim_id}`, sent on every attempt; `export_jobs` is unique on (organization, adapter, key), so a claim is exported to each target at most once. Adapters must make a repeated key return the existing entry. The mock derives its reference from the key, which models exactly that.
+- **Lifecycle.** `APPROVED → EXPORT_PENDING → EXPORTED | EXPORT_FAILED`, and `EXPORT_FAILED → EXPORT_PENDING` on retry. Final approval queues the export in the same transaction when an adapter is configured. `POST /claims/{id}/export` (`FINANCE`/`ADMIN`) queues an `APPROVED` claim (for example one approved while export was off) or re-arms a failed one. Pending or exported claims are returned unchanged (`200`).
+- **Runner.** Like extraction (ADR-010): claim one due job with `FOR UPDATE SKIP LOCKED` and a lease, call the adapter outside any transaction, and finish only if the job's `lease_token` is still ours. A lost lease discards the result; the new owner resends with the same key. Exponential backoff up to `EXPORT_MAX_ATTEMPTS`, then `FAILED`. A final failure moves the claim to `EXPORT_FAILED`, writes an audit event and notifies the `FINANCE` pool (`EXPORT_FAILED`). Re-arming a failed job resets its attempt budget; that's safe because a failed job holds no lease.
+- **Configuration.** `EXPORT_ADAPTER` is a deployment setting (`none` or `mock`; real adapters add values), read by the API to queue and the worker to run. `mock` is refused in production, as `AI_PROVIDER=mock` is. With `none`, approved claims stay `APPROVED` and the export endpoint returns `409 EXPORT_NOT_CONFIGURED`. A worker runs only jobs for its configured adapter.
+- **Access.** Requests: `FINANCE`, `ADMIN`. Export jobs (`GET /export-jobs/{id}`): `FINANCE`, `ADMIN`, `AUDITOR`. The claim's latest export (status, external reference, error code) shows on `GET /claims/{id}` for everyone who can see the claim. The external reference is the target's entry ID and must never be a secret.
+
+**Why:** A stable key plus fencing makes "exactly one entry in the books" depend on the target's deduplication rather than on our process never crashing, which is the only guarantee available across a network boundary. Keeping the mapping in category data and the adapter keeps vendor details out of the domain (DESIGN §11).
+
+**Consequences:**
+- No real connector yet. Choosing ERPNext or QuickBooks needs a test instance and credentials (through environment or secret manager, never the repository); its adapter must implement key-based deduplication.
+- Changing `EXPORT_ADAPTER` doesn't migrate jobs queued for the previous adapter; they wait for a worker configured for it.
+- An approved claim can't be reversed or re-exported after `EXPORTED`; corrections in the target system are manual.
+- Same-transaction audit events can share a timestamp, so their order within one transaction isn't guaranteed.
+
