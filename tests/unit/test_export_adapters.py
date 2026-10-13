@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from app.config import Settings
 from app.domain.expenses.exports import export_idempotency_key
 from app.domain.money import Money
 from app.integrations.accounting.base import ApprovedExpenseClaim
@@ -49,6 +50,7 @@ def test_mock_reference_depends_only_on_the_key() -> None:
 
 
 def test_factory() -> None:
-    assert build_export_adapter("mock").name == "mock"
+    settings = Settings(_env_file=None, database_url="postgresql+psycopg://u:p@h/db")
+    assert build_export_adapter(settings).name == "mock"
     with pytest.raises(ValueError, match="No export adapter"):
-        build_export_adapter("sap")
+        build_export_adapter(settings.model_copy(update={"export_adapter": "none"}))

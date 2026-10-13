@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import Annotated, Any, Self
 
 from fastapi import APIRouter, Depends, Request, Response, status
-from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.api.dependencies import get_expense_category_service, get_principal
 from app.domain.expenses.categories import CATEGORY_CODE_PATTERN
@@ -18,6 +18,16 @@ router = APIRouter(tags=["expense categories"])
 
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 _Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
+# Accounting mapping per export adapter (ADR-017), e.g. {"quickbooks": {"expense_account_id":
+# "13"}}. Opaque to the application: each adapter reads its own section.
+_MappingKey = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+_MappingValue = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+_ExternalMapping = Annotated[
+    dict[_MappingKey, Annotated[dict[_MappingKey, _MappingValue], Field(max_length=10)]],
+    Field(max_length=5),
+]
 
 
 def _request_id(request: Request) -> str | None:
@@ -41,10 +51,12 @@ class CategoryPatchBody(BaseModel):
     name: _Name | None = None
     description: _Description | None = None
     active: bool | None = None
+    # Replaces the whole mapping; {} clears it.
+    external_mapping: _ExternalMapping | None = None
 
     @model_validator(mode="after")
     def _required_not_null(self) -> Self:
-        for field in ("name", "active"):
+        for field in ("name", "active", "external_mapping"):
             if field in self.model_fields_set and getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null")
         return self
@@ -62,6 +74,7 @@ class CategoryResponse(BaseModel):
     name: str
     description: str | None
     active: bool
+    external_mapping: dict[str, Any]
     created_at: datetime
     updated_at: datetime
 

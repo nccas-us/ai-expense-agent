@@ -36,6 +36,8 @@ Golden workflows:
 
 Status (Phase 6, ADR-016): scenarios 1 and 6 are covered in `tests/integration/test_claim_exports.py` with the mock and scripted adapters: approval queues the export, transient failures retry with the same idempotency key, exhausted retries fail and notify finance, finance retries, a reclaimed job finishes exactly once (fencing), and there is one job per claim and target.
 
+Connectors (ADR-017): `tests/unit/test_quickbooks_adapter.py` and `tests/unit/test_erpnext_adapter.py` run against mocked HTTP (entry shape, idempotent retries, token rotation, error mapping, amount precision, currency). Opt-in live tests post one synthetic entry and check that a retry finds it: `QBO_LIVE=1 pytest -m quickbooks_live` (QuickBooks sandbox from `.env`) and `ERPNEXT_LIVE=1 pytest -m erpnext_live` (local ERPNext: `docker compose -f docker/erpnext/compose.yml up -d`, then `python docker/erpnext/bootstrap.py`). Both passed on 2026-10-13. Never run by CI.
+
 ## 3. AI Evaluation Dataset
 **Implemented (Phase 2):** `evals/receipts_v1.json` holds 13 synthetic cases: clean receipts (restaurant, hotel, rideshare, office, invoice, retail discount), non-USD (EUR comma decimals, JPY zero-decimal, GBP, CAD inferred from a `$` receipt), a missing date, and three prompt-injection receipts. `evals/synthetic_pdf.py` renders each to a PDF at run time, so no binaries or real receipts are committed. Images (blurry/rotated photos, handwriting) and multi-page invoices aren't covered yet; they need permissioned or synthetic image fixtures.
 

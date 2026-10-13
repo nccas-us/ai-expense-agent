@@ -81,7 +81,7 @@ Audit trail + status
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
-Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) and the vendor-neutral part of Phase 6 (export of approved claims, mock adapter) are implemented; see `docs/ROADMAP.md` for what comes next.
+Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) and Phase 6 (export of approved claims: mock, QuickBooks Online and ERPNext adapters) are implemented; see `docs/ROADMAP.md` for what comes next.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
