@@ -39,3 +39,24 @@ _CATEGORY_CONFIGURATION_READERS = frozenset({Role.ADMIN, Role.FINANCE, Role.AUDI
 
 def can_view_merchant_mappings(principal: Principal) -> bool:
     return principal.has_any_role(_CATEGORY_CONFIGURATION_READERS)
+
+
+def can_manage_policy_sets(principal: Principal) -> bool:
+    return principal.has_role(Role.ADMIN)
+
+
+def can_view_policy_sets(principal: Principal) -> bool:
+    # Employees see the rules that apply to them through their assessments' results.
+    return principal.has_any_role(_CATEGORY_CONFIGURATION_READERS)
+
+
+# Assessing writes evidence, so read-only auditors can't trigger it.
+_ORG_WIDE_ASSESSORS = frozenset({Role.FINANCE, Role.ADMIN})
+
+
+def can_assess_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+    """The owning employee (to see what a submission would face) and finance or admin (to
+    re-check a draft). Callers check `can_view_expense_draft` first."""
+    return can_edit_expense_draft(principal, employee_user_id) or principal.has_any_role(
+        _ORG_WIDE_ASSESSORS
+    )

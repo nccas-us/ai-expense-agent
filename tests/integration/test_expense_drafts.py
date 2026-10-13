@@ -4,36 +4,25 @@ only (no network)."""
 
 import json
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from httpx2 import Response
 from sqlalchemy import Engine, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.ai.categorizer import ExpenseCategorizer
-from app.ai.extractor import ReceiptExtractor
 from app.domain.errors import AIProviderUnavailable
-from app.domain.expenses.categories import DEFAULT_CATEGORIZATION
-from app.domain.processing.jobs import JobErrorCode, JobStatus, JobType
-from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
-from app.integrations.storage.local import LocalFileStorage
-from app.persistence.db import create_session_factory
+from app.domain.processing.jobs import JobErrorCode, JobStatus
 from app.persistence.models import (
-    AuditEvent,
     CategoryRecommendation,
     ExpenseDraft,
-    ExpenseDraftRevision,
-    ProcessingJob,
     ReceiptExtraction,
 )
-from app.services.categorization import CategorizationJobPolicy, ExpenseCategorizationJobRunner
 from app.services.expense_drafts import DraftEngine
-from app.services.extraction import ExtractionJobPolicy, JobOutcome, ReceiptExtractionJobRunner
+from app.services.extraction import JobOutcome
 from tests.conftest import (
     ADMIN_A,
     ADMIN_B,
@@ -46,135 +35,12 @@ from tests.conftest import (
 )
 from tests.fixtures import receipt_files
 from tests.fixtures.ai import (
-    CategorizationStep,
-    ScriptedCategorizationProvider,
-    ScriptedProvider,
     category_output,
     valid_output,
 )
+from tests.fixtures.drafts import FakeClock, Harness
 
 pytestmark = pytest.mark.postgres
-
-
-class FakeClock:
-    def __init__(self) -> None:
-        self.now = datetime.now(UTC) + timedelta(seconds=1)
-
-    def __call__(self) -> datetime:
-        return self.now
-
-
-class Harness:
-    """Drives the API and both job runners against one database."""
-
-    def __init__(
-        self, client: TestClient, engine: Engine, storage_root: Path, clock: FakeClock
-    ) -> None:
-        self.client = client
-        self.engine = engine
-        self.storage_root = storage_root
-        self.clock = clock
-
-    def extract(
-        self, output: dict[str, Any] | None = None, who: TestIdentity = EMPLOYEE_A
-    ) -> uuid.UUID:
-        """Upload a receipt, run extraction, return the draft ID."""
-        response = self.client.post(
-            "/api/v1/receipts",
-            files={"file": ("r.pdf", receipt_files.pdf(uuid.uuid4().hex), "application/pdf")},
-            headers=who.headers,
-        )
-        assert response.status_code == 202, response.text
-        receipt_id = response.json()["receipt_id"]
-        runner = ReceiptExtractionJobRunner(
-            session_factory=create_session_factory(self.engine),
-            storage=LocalFileStorage(self.storage_root),
-            extractor=ReceiptExtractor(ScriptedProvider([output or valid_output()])),
-            policy=ExtractionJobPolicy(3, 30, 600, DEFAULT_EXTRACTION_VALIDATION),
-            clock=self.clock,
-        )
-        result = runner.run_next()
-        assert result is not None and result.outcome is JobOutcome.SUCCEEDED
-        receipt = self.client.get(f"/api/v1/receipts/{receipt_id}", headers=who.headers).json()
-        return uuid.UUID(receipt["expense_draft_id"])
-
-    def categorizer(
-        self, steps: list[CategorizationStep], *, max_attempts: int = 3
-    ) -> tuple[ExpenseCategorizationJobRunner, ScriptedCategorizationProvider]:
-        provider = ScriptedCategorizationProvider(steps)
-        runner = ExpenseCategorizationJobRunner(
-            session_factory=create_session_factory(self.engine),
-            categorizer=ExpenseCategorizer(provider),
-            policy=CategorizationJobPolicy(max_attempts, 30, 600, DEFAULT_CATEGORIZATION),
-            clock=self.clock,
-        )
-        return runner, provider
-
-    def category(self, code: str = "MEALS", who: TestIdentity = ADMIN_A) -> uuid.UUID:
-        response = self.client.post(
-            "/api/v1/expense-categories",
-            json={"code": code, "name": code.title(), "description": f"{code} expenses"},
-            headers=who.headers,
-        )
-        assert response.status_code == 201, response.text
-        return uuid.UUID(response.json()["category_id"])
-
-    def mapping(self, merchant: str, category_id: uuid.UUID) -> None:
-        response = self.client.post(
-            "/api/v1/merchant-category-mappings",
-            json={"merchant": merchant, "category_id": str(category_id)},
-            headers=ADMIN_A.headers,
-        )
-        assert response.status_code == 201, response.text
-
-    def get(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
-        response: Response = self.client.get(
-            f"/api/v1/expense-drafts/{draft_id}", headers=who.headers
-        )
-        return response
-
-    def draft(self, draft_id: uuid.UUID) -> dict[str, Any]:
-        response = self.get(draft_id)
-        assert response.status_code == 200, response.text
-        body: dict[str, Any] = response.json()
-        return body
-
-    def patch(
-        self, draft_id: uuid.UUID, body: dict[str, Any], who: TestIdentity = EMPLOYEE_A
-    ) -> Response:
-        response: Response = self.client.patch(
-            f"/api/v1/expense-drafts/{draft_id}", json=body, headers=who.headers
-        )
-        return response
-
-    def job(self, draft_id: uuid.UUID) -> ProcessingJob | None:
-        with Session(self.engine) as session:
-            return session.scalar(
-                select(ProcessingJob).where(
-                    ProcessingJob.entity_id == draft_id,
-                    ProcessingJob.job_type == JobType.EXPENSE_CATEGORIZATION,
-                )
-            )
-
-    def revisions(self, draft_id: uuid.UUID) -> list[ExpenseDraftRevision]:
-        with Session(self.engine) as session:
-            return list(
-                session.scalars(
-                    select(ExpenseDraftRevision)
-                    .where(ExpenseDraftRevision.draft_id == draft_id)
-                    .order_by(ExpenseDraftRevision.version)
-                )
-            )
-
-    def events(self, draft_id: uuid.UUID) -> list[AuditEvent]:
-        with Session(self.engine) as session:
-            return list(
-                session.scalars(
-                    select(AuditEvent)
-                    .where(AuditEvent.entity_id == draft_id)
-                    .order_by(AuditEvent.created_at, AuditEvent.id)
-                )
-            )
 
 
 @pytest.fixture

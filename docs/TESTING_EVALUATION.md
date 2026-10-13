@@ -115,6 +115,8 @@ Measure:
 
 False positive duplicates can block legitimate reimbursement, so high-confidence automatic action requires especially high precision.
 
+Status (Phase 4, ADR-014): **not yet measured.** Matching is covered by deterministic tests (`tests/unit/test_duplicates_and_decisions.py`: each strength, the inclusive 3-day window, one-signal-is-never-enough, normalization; `tests/integration/test_expense_assessments.py`: same file, same content, another employee, other organizations). A labelled duplicate set is needed to measure precision and recall.
+
 ## 7. Policy Evaluation Tests
 Policy rules are deterministic and require near-complete test coverage for:
 - Boundary values.
@@ -122,6 +124,8 @@ Policy rules are deterministic and require near-complete test coverage for:
 - Effective policy versions.
 - Multiple simultaneous warnings/failures.
 - Missing fields.
+
+Status (Phase 4, ADR-014): `tests/unit/test_policy_rules.py` covers each rule type at, just below and just above its threshold (limits and age limits are inclusive), per-currency limits, uncovered currencies, missing inputs and schema rejection; `tests/unit/test_duplicates_and_decisions.py` covers every decision reason and the "no model input can override a FAIL" property; `tests/integration/test_policy_sets_api.py` covers versioning, activation and the immutability triggers. `tests/integration/test_expense_assessments.py` includes a receipt whose merchant text claims the policy was waived; the decision is still `REJECT_RECOMMENDATION`.
 
 ## 8. Agent/Tool Tests
 Validate:

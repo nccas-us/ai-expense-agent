@@ -73,6 +73,8 @@ Signals and example weights:
 
 Return candidates and evidence. A probabilistic score may rank candidates, but business logic decides whether a human must review.
 
+Implemented (ADR-014) with discrete strengths instead of weights: `DEFINITIVE` (same file), `HIGH` (receipt number + merchant, or employee + merchant + amount + same date), `MEDIUM` (merchant + amount within 3 days). "Similar merchant" is the normalized key; there is no fuzzy matching.
+
 ### Step 6 — Policy Evaluation
 Policies are stored as versioned structured rules, not only prose.
 
@@ -114,6 +116,8 @@ return AUTO_PROCESS
 ```
 
 `AUTO_PROCESS` means the system may automatically prepare/advance the claim according to configured policy. It does **not** imply autonomous payment.
+
+Implemented as `decide()` in `app/domain/expenses/decisions.py` (ADR-014). It also sends to `REVIEW` an AI-sourced category nobody confirmed, a deactivated category, and the absence of an active policy set, and it records every applicable reason rather than the first one.
 
 ## 3. Agent Orchestration
 The first implementation should be an explicit workflow orchestrator rather than an open-ended autonomous loop.
@@ -170,6 +174,8 @@ class PolicyRule(Protocol):
 ```
 
 Policy sets are versioned. A claim records the policy-set version used at decision time.
+
+Implemented (ADR-014) as Pydantic rule schemas plus one Python evaluator per `rule_type` (`app/domain/policies/rules.py`); the rule example above is a valid `CATEGORY_AMOUNT_LIMIT` with `"limits": {"USD": "75.00"}` and `"approval_level": "MANAGER"`. Each assessment records the policy set it used.
 
 ## 7. Idempotency
 ### Upload

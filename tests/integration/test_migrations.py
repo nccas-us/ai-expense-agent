@@ -17,11 +17,17 @@ APPLICATION_TABLES = {
     "expense_drafts",
     "expense_draft_revisions",
     "category_recommendations",
+    "policy_sets",
+    "policy_rules",
+    "expense_assessments",
+    "policy_rule_results",
+    "duplicate_findings",
 }
 MUTATION_GUARDS = (
     "audit_events_reject_mutation",
     "receipt_extractions_reject_mutation",
     "expense_evidence_reject_mutation",
+    "policy_sets_guard_content",
 )
 
 

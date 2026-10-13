@@ -35,6 +35,7 @@ Error codes in use:
 | 401 | `AUTHENTICATION_REQUIRED` | Missing, malformed or unknown bearer token |
 | 403 | `FORBIDDEN` | Role can never perform the action |
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
+| 404 | `ASSESSMENT_NOT_AVAILABLE` | Draft is visible to the caller but has never been assessed |
 | 404 | `EXTRACTION_NOT_AVAILABLE` | Receipt is visible to the caller but has no extraction yet (`details.processing_status`) |
 | 409 | `IDEMPOTENCY_KEY_REUSED` | Same `Idempotency-Key`, different request body |
 | 409 | `CATEGORY_CODE_EXISTS` | Category code already used in the organization (`details.category_id`) |
@@ -43,6 +44,7 @@ Error codes in use:
 | 415 | `UNSUPPORTED_RECEIPT_TYPE` | Not JPEG/PNG/PDF by magic bytes, or declared type/extension contradicts contents |
 | 422 | `EMPTY_RECEIPT` | Zero-byte upload |
 | 422 | `INVALID_CATEGORY` | Category is unknown in the caller's organization, or inactive |
+| 422 | `POLICY_SET_INVALID` | Policy set can't be activated (`details.errors`, e.g. `UNKNOWN_CATEGORY`) |
 | 422 | `VALIDATION_ERROR` | Malformed request (missing field, bad UUID, bad header) |
 | 503 | `STORAGE_UNAVAILABLE` | Object storage write failed; nothing was persisted |
 
@@ -195,6 +197,44 @@ Only the fields present change; `null` clears a field. Unknown fields (including
 - Changing the merchant re-runs categorization unless the employee chose the category: a matching mapping applies immediately; otherwise the AI job is re-armed and any AI or mapping category is cleared.
 - Every effective change increments `version` and writes an immutable revision; an identical retry changes nothing and returns the current draft.
 
+### POST `/expense-drafts/{draft_id}/assessments` (implemented)
+Evaluates the draft's current version against the organization's active policy set, checks it for duplicates and records the decision (ADR-014). Synchronous, deterministic, no model call; `201` with the assessment below. Every call appends a new immutable assessment. Allowed for the owning employee, `FINANCE` and `ADMIN`; other same-organization readers (e.g. `AUDITOR`) get `403`, everyone else `404`.
+
+### GET `/expense-drafts/{draft_id}/assessment` (implemented)
+The latest assessment; visible to whoever can see the draft. `404 ASSESSMENT_NOT_AVAILABLE` if the draft was never assessed.
+```json
+{
+  "assessment_id": "uuid",
+  "draft_id": "uuid",
+  "draft_version": 3,
+  "stale": false,
+  "decision": "REVIEW",
+  "reason_codes": ["APPROVAL_REQUIRED", "POSSIBLE_DUPLICATE"],
+  "required_approvals": ["MANAGER"],
+  "policy": {
+    "policy_set_id": "uuid", "name": "Default", "version": 2, "status": "WARN",
+    "results": [
+      {"rule_id": "uuid", "rule_code": "meal-max-001", "rule_type": "CATEGORY_AMOUNT_LIMIT",
+       "result": "WARN", "reason_code": "OVER_LIMIT", "approval_level": "MANAGER",
+       "message": "92.10 USD is over the MEALS limit of 75.00 USD.",
+       "evidence": {"category_code": "MEALS", "amount": "92.10", "currency": "USD", "limit": "75.00"}}
+    ]
+  },
+  "duplicates": [
+    {"candidate_draft_id": "uuid", "strength": "HIGH", "day_difference": 0,
+     "signals": ["SAME_RECEIPT_NUMBER", "SAME_EMPLOYEE", "SAME_MERCHANT", "SAME_AMOUNT", "SAME_DATE"]}
+  ],
+  "evaluation_date": "2026-10-13",
+  "decision_config_version": "decision-v1",
+  "duplicate_config_version": "duplicate-detection-v1",
+  "created_at": "..."
+}
+```
+- `decision`: `REJECT_RECOMMENDATION` on any `FAIL` (`POLICY_FAIL`) or the same receipt file on an earlier draft (`DUPLICATE_RECEIPT`). Else `REVIEW` with any of `DRAFT_INCOMPLETE`, `NO_ACTIVE_POLICY`, `POLICY_WARN`, `APPROVAL_REQUIRED`, `POSSIBLE_DUPLICATE`, `CATEGORY_UNCONFIRMED` (AI-chosen category nobody confirmed), `CATEGORY_INACTIVE`. Else `AUTO_PROCESS`. All applicable reasons are listed. A recommendation only: it never approves or pays anything.
+- `policy` is `null` when no set was active. Rule `reason_code`s include `INPUT_MISSING` and `CURRENCY_NOT_COVERED`, both `WARN`.
+- `duplicates`: earlier drafts in the organization, strongest first, at most 10. `candidate_draft_id` is `null` when the caller can't see the other draft.
+- `stale` is true when the draft's version or the active policy set changed since; assess again.
+
 ### POST `/expense-drafts/{draft_id}/submit`
 Creates/submits an expense claim idempotently.
 
@@ -272,16 +312,40 @@ Returns pending approval requests for current user.
 }
 ```
 
-## 9. Policy Administration
-Admin only.
+## 9. Policy Administration (implemented)
+Writes, validation and activation require `ADMIN`; `ADMIN`, `FINANCE` and `AUDITOR` can read (others: `403`). Other organizations' sets are `404`. ADR-014.
 
 ### GET `/policy-sets`
-### POST `/policy-sets`
-### GET `/policy-sets/{id}`
-### POST `/policy-sets/{id}/validate`
-### POST `/policy-sets/{id}/activate`
+Summaries (no `rules`), by name then newest version.
 
-Activation must be explicit and audited.
+### POST `/policy-sets`
+Creates the next version of `name` as `DRAFT` (`201`). Sets are immutable: change policy by creating a new version.
+```json
+{
+  "name": "Default",
+  "description": "Company expense policy",
+  "rules": [
+    {"rule_type": "CATEGORY_AMOUNT_LIMIT", "rule_code": "meal-max-001", "category_codes": ["MEALS"],
+     "limits": {"USD": "75.00", "EUR": "70.00"}, "outcome": "WARN", "approval_level": "MANAGER"},
+    {"rule_type": "DISALLOWED_CATEGORY", "rule_code": "no-gifts", "category_codes": ["GIFTS"]},
+    {"rule_type": "EXPENSE_AGE_LIMIT", "rule_code": "age-90", "max_age_days": 90, "outcome": "FAIL"},
+    {"rule_type": "WEEKEND_OR_HOLIDAY", "rule_code": "weekend", "weekend_days": [6, 7], "holidays": ["2026-12-25"]},
+    {"rule_type": "APPROVAL_THRESHOLD", "rule_code": "finance-1000", "approval_level": "FINANCE", "limits": {"USD": "1000.00"}}
+  ]
+}
+```
+- 1–100 rules with unique `rule_code`s (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`). Unknown keys or rule types are `422`.
+- Amounts are decimal strings (≤ 12 integer digits, ≤ 4 decimals) keyed by ISO-4217 currency. Limits are inclusive: only an amount strictly above triggers. An amount in a currency the rule has no limit for gives `WARN CURRENCY_NOT_COVERED` (no conversion).
+- `outcome` is `WARN` or `FAIL` where the rule type allows it; `WEEKEND_OR_HOLIDAY` only warns, `DISALLOWED_CATEGORY` always fails. `approval_level` is `MANAGER` or `FINANCE`. `weekend_days` are ISO weekdays (Monday 1 … Sunday 7). `APPROVAL_THRESHOLD` applies to all categories unless `category_codes` is given.
+
+### GET `/policy-sets/{id}`
+The set with `rules[]` (`rule_id`, `position`, `rule_code`, `rule_type`, `configuration`).
+
+### POST `/policy-sets/{id}/validate`
+`{"valid": false, "errors": [{"rule_code": "meal-max-001", "code": "UNKNOWN_CATEGORY", "message": "..."}]}`. Changes nothing.
+
+### POST `/policy-sets/{id}/activate`
+Makes the set `ACTIVE` and retires the previously active one, in one audited transaction. Activating the active set is a no-op; a `RETIRED` set can be re-activated. `422 POLICY_SET_INVALID` (with `details.errors` as above) when validation fails.
 
 ## 10. ERP/Accounting Export
 Finance/system role.

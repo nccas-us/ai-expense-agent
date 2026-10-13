@@ -92,3 +92,16 @@ class InvalidCategory(DomainError):
     """The category doesn't exist in the caller's organization, or is inactive."""
 
     code = "INVALID_CATEGORY"
+
+
+class PolicySetInvalid(DomainError):
+    """The policy set can't be activated as it stands (e.g. it references unknown categories).
+    `details.errors` lists each problem."""
+
+    code = "POLICY_SET_INVALID"
+
+
+class AssessmentNotAvailable(DomainError):
+    """The draft is visible to the caller but has never been assessed."""
+
+    code = "ASSESSMENT_NOT_AVAILABLE"

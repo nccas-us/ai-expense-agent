@@ -134,7 +134,9 @@ def db_engine(migrated_postgres_url: str) -> Iterator[Engine]:
         # TRUNCATE bypasses the append-only row triggers; acceptable for test isolation.
         connection.execute(
             text(
-                "TRUNCATE category_recommendations, expense_draft_revisions, expense_drafts, "
+                "TRUNCATE duplicate_findings, policy_rule_results, expense_assessments, "
+                "policy_rules, policy_sets, category_recommendations, expense_draft_revisions, "
+                "expense_drafts, "
                 "merchant_category_mappings, expense_categories, receipt_extractions, receipts, "
                 "processing_jobs, audit_events"
             )

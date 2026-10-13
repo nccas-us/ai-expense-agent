@@ -81,7 +81,7 @@ Audit trail + status
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
-Requires Python 3.12+ and Docker. Phases 0–3 (skeleton, receipt intake, AI extraction, expense drafts and categorization) are implemented; see `docs/ROADMAP.md` for what comes next.
+Requires Python 3.12+ and Docker. Phases 0–4 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine) are implemented; see `docs/ROADMAP.md` for what comes next.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
@@ -110,6 +110,12 @@ curl -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/receipt
 curl -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/receipts/<receipt_id>
 curl -X PATCH -H "Authorization: Bearer dev-employee-token" -H "Content-Type: application/json" \
      -d '{"business_purpose": "Client lunch"}' localhost:8000/api/v1/expense-drafts/<draft_id>
+
+# optional: create and activate a policy (admin), then assess the draft
+curl -H "Authorization: Bearer dev-admin-token" -H "Content-Type: application/json"      -d '{"name": "Default", "rules": [{"rule_type": "CATEGORY_AMOUNT_LIMIT", "rule_code": "meal-max",
+          "category_codes": ["MEALS"], "limits": {"USD": "75.00"}, "outcome": "WARN"}]}'      localhost:8000/api/v1/policy-sets
+curl -X POST -H "Authorization: Bearer dev-admin-token" localhost:8000/api/v1/policy-sets/<policy_set_id>/activate
+curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/expense-drafts/<draft_id>/assessments
 pytest
 ```
 

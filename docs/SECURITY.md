@@ -41,7 +41,7 @@ Phase 2 status (ADR-009):
 - Deterministic checks (amount consistency, dates, confidence thresholds) run after validation, so a model that is "convinced" to report a wrong total with high confidence still lands in `NEEDS_REVIEW` when the numbers don't add up.
 - Covered by unit tests (`tests/unit/test_extractor.py`, `test_extraction_schema.py`) and by adversarial cases in the opt-in evaluation set (`evals/receipts_v1.json`).
 
-Phase 3 status (ADR-013): categorization has to send receipt-derived text (merchant, line items) as prompt text. It is JSON-encoded with `<` and `>` escaped inside fixed delimiters, so it can't close its block. The output schema restricts the category to the organization's active codes, and the categorizer rejects any other code. The model can't create, approve or reject anything; its category is applied only above the confidence threshold, only to a draft with no category, and never over a mapping or the employee's choice. Remaining risk: injected text could steer the model to a wrong but offered category that slips under a policy limit. Phase 4 must treat AI-sourced categories as unconfirmed evidence.
+Phase 3 status (ADR-013): categorization has to send receipt-derived text (merchant, line items) as prompt text. It is JSON-encoded with `<` and `>` escaped inside fixed delimiters, so it can't close its block. The output schema restricts the category to the organization's active codes, and the categorizer rejects any other code. The model can't create, approve or reject anything; its category is applied only above the confidence threshold, only to a draft with no category, and never over a mapping or the employee's choice. Remaining risk: injected text could steer the model to a wrong but offered category that slips under a policy limit. Phase 4 (ADR-014) treats AI-sourced categories as unconfirmed: an assessment of a draft whose category came from the AI is always `REVIEW` (`CATEGORY_UNCONFIRMED`) until the employee confirms it or a merchant mapping sets it. The decision takes no model output as input, so a model can't turn a policy `FAIL` into anything else.
 
 ### Malicious File Upload
 Controls:
@@ -60,6 +60,7 @@ Phase 1 status:
 Controls:
 - Receipt hashing.
 - Idempotency keys.
+- Duplicate detection on more than one signal (file hash, receipt number, employee, merchant, amount, date), done by deterministic code, never by the model (ADR-014). The same file on an earlier draft recommends rejection; weaker matches go to review. Detection is advisory: nothing is discarded automatically.
 - State-transition enforcement.
 - Webhook replay protection.
 
@@ -97,9 +98,11 @@ Initial roles:
 
 Authorization includes both role and resource relationship.
 
-Implemented (ADR-007, ADR-013):
+Implemented (ADR-007, ADR-013, ADR-014):
 - Receipts, extractions and expense drafts: the owner, plus `FINANCE`, `ADMIN` and `AUDITOR` in the same organization, can read. Only the owning employee edits a draft; other same-organization readers get `403`, everyone else `404`.
 - Expense categories: readable by the whole organization, written by `ADMIN` only. Merchant mappings: readable by `ADMIN`, `FINANCE` and `AUDITOR`, written by `ADMIN`.
+- Policy sets: readable by `ADMIN`, `FINANCE` and `AUDITOR`; created, validated and activated by `ADMIN` only. Employees see the rules that affected them through their assessments.
+- Assessments: run by the owning employee, `FINANCE` or `ADMIN` (they write evidence, so `AUDITOR` only reads); read by whoever can read the draft. A duplicate finding shows the other draft's ID only to callers who can read that draft, so an employee learns that a matching expense exists but not whose it is.
 
 Examples:
 - Employee: own claims only.

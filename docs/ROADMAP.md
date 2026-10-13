@@ -72,6 +72,8 @@ Deliverables:
 - Re-evaluation when material fields change.
 
 ## Phase 4 — Duplicate and Policy Engine
+**Status:** Implemented (2026-10-13), see ADR-014. Duplicates are compared against earlier drafts until claims exist (Phase 5); there is no duplicate-detection evaluation set yet (TESTING_EVALUATION §6).
+
 Goal: detect risky/invalid claims deterministically.
 
 Deliverables:
