@@ -85,8 +85,21 @@ def can_view_approver_assignments(principal: Principal) -> bool:
     return principal.has_any_role(_CATEGORY_CONFIGURATION_READERS)
 
 
-def can_submit_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+def can_create_expense_report(principal: Principal) -> bool:
+    return principal.has_role(Role.EMPLOYEE)
+
+
+def can_edit_expense_report(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+    """Only the employee the report belongs to assembles, changes and submits it."""
     return can_edit_expense_draft(principal, employee_user_id)
+
+
+# Who pays the employee: the account and mailing address are visible to them only (ADR-019).
+_PAYERS = frozenset({Role.FINANCE, Role.ADMIN})
+
+
+def can_view_reimbursement_details(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+    return principal.user_id == employee_user_id or principal.has_any_role(_PAYERS)
 
 
 def can_view_claims_org_wide(principal: Principal) -> bool:

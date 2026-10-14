@@ -4,7 +4,12 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.persistence.models import CategoryRecommendation, ExpenseDraft, ExpenseDraftRevision
+from app.persistence.models import (
+    CategoryRecommendation,
+    ExpenseClaimItem,
+    ExpenseDraft,
+    ExpenseDraftRevision,
+)
 
 
 class ExpenseDraftRepository:
@@ -40,6 +45,35 @@ class ExpenseDraftRepository:
             query = query.where(ExpenseDraft.employee_user_id == employee_user_id)
         query = query.order_by(ExpenseDraft.created_at.desc(), ExpenseDraft.id.desc())
         return self._session.scalars(query.limit(limit).offset(offset)).all()
+
+    def many(
+        self, organization_id: uuid.UUID, draft_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, ExpenseDraft]:
+        if not draft_ids:
+            return {}
+        rows = self._session.scalars(
+            select(ExpenseDraft).where(
+                ExpenseDraft.organization_id == organization_id, ExpenseDraft.id.in_(draft_ids)
+            )
+        ).all()
+        return {row.id: row for row in rows}
+
+    def unassigned(
+        self, organization_id: uuid.UUID, employee_user_id: uuid.UUID
+    ) -> Sequence[ExpenseDraft]:
+        """The employee's drafts that are in no report yet."""
+        taken = select(ExpenseClaimItem.draft_id).where(
+            ExpenseClaimItem.organization_id == organization_id
+        )
+        return self._session.scalars(
+            select(ExpenseDraft)
+            .where(
+                ExpenseDraft.organization_id == organization_id,
+                ExpenseDraft.employee_user_id == employee_user_id,
+                ExpenseDraft.id.not_in(taken),
+            )
+            .order_by(ExpenseDraft.created_at.desc(), ExpenseDraft.id.desc())
+        ).all()
 
     def get_for_receipt(
         self, organization_id: uuid.UUID, receipt_id: uuid.UUID

@@ -3,6 +3,8 @@ import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
 import { SessionProvider } from "./auth";
+// Self-hosted (bundled) so the UI makes no third-party font requests.
+import "@fontsource-variable/inter";
 import "./styles.css";
 
 const root = document.getElementById("root");

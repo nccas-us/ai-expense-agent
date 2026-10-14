@@ -2,7 +2,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime
 
-from sqlalchemy import or_, select, text
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.domain.approvals.notifications import NotificationStatus
@@ -14,6 +14,7 @@ from app.persistence.models import (
     ApproverAssignment,
     AuditEvent,
     ExpenseClaim,
+    ExpenseClaimItem,
     NotificationOutbox,
 )
 
@@ -46,16 +47,65 @@ class ExpenseClaimRepository:
             query = query.with_for_update().execution_options(populate_existing=True)
         return self._session.scalar(query)
 
-    def get_for_draft(
-        self, organization_id: uuid.UUID, draft_id: uuid.UUID, *, for_update: bool = False
+    def delete(self, claim: ExpenseClaim) -> None:
+        self._session.delete(claim)
+
+    def claim_for_draft(
+        self, organization_id: uuid.UUID, draft_id: uuid.UUID
     ) -> ExpenseClaim | None:
-        query = select(ExpenseClaim).where(
-            ExpenseClaim.organization_id == organization_id, ExpenseClaim.draft_id == draft_id
+        """The report a draft belongs to, if any."""
+        return self._session.scalar(
+            select(ExpenseClaim)
+            .join(ExpenseClaimItem, ExpenseClaimItem.claim_id == ExpenseClaim.id)
+            .where(
+                ExpenseClaim.organization_id == organization_id,
+                ExpenseClaimItem.organization_id == organization_id,
+                ExpenseClaimItem.draft_id == draft_id,
+            )
         )
-        if for_update:
-            # populate_existing: a row read earlier in this session is refreshed under the lock.
-            query = query.with_for_update().execution_options(populate_existing=True)
-        return self._session.scalar(query)
+
+    # --- items ----------------------------------------------------------------------------
+
+    def items(self, organization_id: uuid.UUID, claim_id: uuid.UUID) -> Sequence[ExpenseClaimItem]:
+        return self._session.scalars(
+            select(ExpenseClaimItem)
+            .where(
+                ExpenseClaimItem.organization_id == organization_id,
+                ExpenseClaimItem.claim_id == claim_id,
+            )
+            .order_by(ExpenseClaimItem.position, ExpenseClaimItem.id)
+        ).all()
+
+    def item_for_draft(
+        self, organization_id: uuid.UUID, draft_id: uuid.UUID
+    ) -> ExpenseClaimItem | None:
+        return self._session.scalar(
+            select(ExpenseClaimItem).where(
+                ExpenseClaimItem.organization_id == organization_id,
+                ExpenseClaimItem.draft_id == draft_id,
+            )
+        )
+
+    def item_counts(
+        self, organization_id: uuid.UUID, claim_ids: Sequence[uuid.UUID]
+    ) -> dict[uuid.UUID, int]:
+        if not claim_ids:
+            return {}
+        rows = self._session.execute(
+            select(ExpenseClaimItem.claim_id, func.count())
+            .where(
+                ExpenseClaimItem.organization_id == organization_id,
+                ExpenseClaimItem.claim_id.in_(claim_ids),
+            )
+            .group_by(ExpenseClaimItem.claim_id)
+        ).all()
+        return {claim_id: count for claim_id, count in rows}
+
+    def add_item(self, item: ExpenseClaimItem) -> None:
+        self._session.add(item)
+
+    def delete_item(self, item: ExpenseClaimItem) -> None:
+        self._session.delete(item)
 
     def list(
         self,
@@ -156,10 +206,10 @@ class ExpenseClaimRepository:
         return (
             self._session.scalar(
                 select(ApprovalRequest.id)
-                .join(ExpenseClaim, ExpenseClaim.id == ApprovalRequest.claim_id)
+                .join(ExpenseClaimItem, ExpenseClaimItem.claim_id == ApprovalRequest.claim_id)
                 .where(
-                    ExpenseClaim.organization_id == organization_id,
-                    ExpenseClaim.receipt_id == receipt_id,
+                    ExpenseClaimItem.organization_id == organization_id,
+                    ExpenseClaimItem.receipt_id == receipt_id,
                     ApprovalRequest.organization_id == organization_id,
                     ApprovalRequest.approver_user_id == user_id,
                 )

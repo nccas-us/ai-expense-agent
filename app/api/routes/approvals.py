@@ -1,5 +1,5 @@
 import uuid
-from datetime import date, datetime
+from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response, status
@@ -73,11 +73,10 @@ class InboxItemResponse(BaseModel):
     sequence: int
     requested_at: datetime
     employee_user_id: uuid.UUID
-    merchant: str
-    transaction_date: date
-    amount: MoneyResponse
-    category_id: uuid.UUID
-    decision: Decision
+    title: str
+    total: MoneyResponse | None
+    item_count: int
+    decision: Decision | None
 
 
 class AssignmentBody(BaseModel):
@@ -106,7 +105,9 @@ def approval_inbox(
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = 50,
 ) -> list[InboxItemResponse]:
     return [
-        InboxItemResponse(**{**item.__dict__, "amount": MoneyResponse(**item.amount)})
+        InboxItemResponse(
+            **{**item.__dict__, "total": MoneyResponse(**item.total) if item.total else None}
+        )
         for item in service.inbox(principal, limit=limit)
     ]
 

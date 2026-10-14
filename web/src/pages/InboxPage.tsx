@@ -10,13 +10,13 @@ export function InboxPage() {
       <ErrorBox error={inbox.error} />
       {inbox.data && inbox.data.length === 0 && <p className="muted">Nothing to review.</p>}
       {inbox.data && inbox.data.length > 0 && (
-        <table>
+        <table className="responsive">
           <thead>
             <tr>
               <th>Requested</th>
+              <th>Report</th>
               <th>Employee</th>
-              <th>Merchant</th>
-              <th>Amount</th>
+              <th>Total</th>
               <th>Step</th>
               <th>Checks</th>
             </tr>
@@ -24,16 +24,19 @@ export function InboxPage() {
           <tbody>
             {inbox.data.map((item) => (
               <tr key={item.approval_request_id}>
-                <td>{item.requested_at.slice(0, 10)}</td>
-                <td>{shortId(item.employee_user_id)}</td>
-                <td>
-                  <Link to={`/claims/${item.claim_id}`}>{item.merchant}</Link>
+                <td data-label="Requested">{item.requested_at.slice(0, 10)}</td>
+                <td data-label="Report">
+                  <Link to={`/claims/${item.claim_id}`}>{item.title}</Link>{" "}
+                  <span className="muted">
+                    ({item.item_count} expense{item.item_count === 1 ? "" : "s"})
+                  </span>
                 </td>
-                <td>
-                  <Money value={item.amount} />
+                <td data-label="Employee">{shortId(item.employee_user_id)}</td>
+                <td data-label="Total">
+                  <Money value={item.total} />
                 </td>
-                <td>{item.level.toLowerCase()}</td>
-                <td>
+                <td data-label="Step">{item.level.toLowerCase()}</td>
+                <td data-label="Checks">
                   <Badge value={item.decision} />
                 </td>
               </tr>

@@ -194,7 +194,7 @@ EXPORTED
 
 Transitions must occur through service methods that enforce authorization and invariants.
 
-As built (ADR-015): `DRAFT`/`NEEDS_INFO`/`READY` above are draft states (`expense_drafts.status` is `NEEDS_INFO` or `READY`). Claims start at `PENDING_APPROVAL` and move to `APPROVED`, `REJECTED` (final) or back to `NEEDS_INFO` when an approver asks a question; resubmission returns them to `PENDING_APPROVAL`. Lock order across submission, approval and reassignment: draft, approver assignment, claim, approval request, export job. Export states (ADR-016): `APPROVED → EXPORT_PENDING → EXPORTED | EXPORT_FAILED`, and `EXPORT_FAILED → EXPORT_PENDING` on retry.
+As built (ADR-015): `DRAFT`/`NEEDS_INFO`/`READY` above are draft states (`expense_drafts.status` is `NEEDS_INFO` or `READY`). Claims start at `PENDING_APPROVAL` and move to `APPROVED`, `REJECTED` (final) or back to `NEEDS_INFO` when an approver asks a question; resubmission returns them to `PENDING_APPROVAL`. Since ADR-019 a claim is an expense report: `DRAFT` (assembled by the employee, with one or more expenses) → `PENDING_APPROVAL` on submission of the whole report, which re-assesses every expense and routes on the strictest. Lock order across submission, editing, approval and reassignment: approver assignment, report, drafts (by ID), approval request, export job. Export states (ADR-016): `APPROVED → EXPORT_PENDING → EXPORTED | EXPORT_FAILED`, and `EXPORT_FAILED → EXPORT_PENDING` on retry.
 
 ## 7. Data Storage
 ### PostgreSQL

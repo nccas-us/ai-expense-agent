@@ -331,3 +331,27 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - Admin screens are basic: policies are edited as JSON (validated by the server, with field errors shown), and approver assignments take raw user IDs until a users directory exists.
 - No draft or claim search beyond the status filter; no pagination controls in the UI (the first 50–100 rows).
 
+---
+
+## ADR-019 — Expense reports with reimbursement details; a responsive UI
+**Status:** Accepted (2026-10-14)
+
+**Context:** After trying the UI, the user asked for three changes. Employees submit an **expense report** holding several expenses, each with its receipt, instead of one receipt at a time. The report says how the employee is reimbursed: **Zelle** (with the Zelle account) or **check** (with the payee and a mailing address), the only two options for now. And the UI must work on phones. The user chose approval on the whole report only; reimbursement details visible to the employee, finance and admin only; existing single-receipt claims converted into one-expense reports; and merging PR #6 first.
+
+**Decision:**
+- **Model.** The claim *is* the report: `expense_claims` gains a title, the reimbursement method and details, and the report total, and its per-expense columns move to the new `expense_claim_items` (one row per draft, `UNIQUE draft_id`: an expense is in at most one report). Until submission an item only links the draft; submission copies the draft's values and records the assessment it ran onto the item, so what was approved stays fixed. Migration 0008 turns each existing claim into a one-expense report with its history; their reimbursement method stays empty. The API keeps the name `claims`; the UI says "expense report".
+- **Lifecycle.** New status `DRAFT` (being assembled). `DRAFT → PENDING_APPROVAL → …` as before. The employee edits the report (title, reimbursement, add or remove expenses) and its expenses in `DRAFT` and `NEEDS_INFO`; otherwise `409 REPORT_LOCKED` / `DRAFT_LOCKED`. A `DRAFT` report can be deleted, which frees its expenses. `POST /expense-drafts/{id}/submit` is gone: submission is `POST /claims/{id}/submit`.
+- **Submission** needs at least one expense (`REPORT_EMPTY`), every expense `READY` (`DRAFT_NOT_READY`, `details.draft_ids`), a reimbursement method (`REIMBURSEMENT_REQUIRED`), one currency (`REPORT_CURRENCY_MIXED`: one accounting entry, no FX) and an assigned approver. It re-assesses every expense, and the report takes the **strictest** decision (`REJECT_RECOMMENDATION` > `REVIEW` > `AUTO_PROCESS`) and the union of required approvals, so one disallowed or over-threshold expense routes the whole report. Approvers approve, reject or ask about the **whole report**; per-expense evidence and assessments stay available (`GET /claims/{id}/items/{draft_id}/assessment`).
+- **Reimbursement.** Zelle: an email (lower-cased) or a US mobile number (stored as +1 and ten digits). Check: payee, street, optional line 2, city, two-letter US state (states, DC, territories) and ZIP or ZIP+4. Switching methods drops the other method's details. A validation error names the field and never echoes the value. The details are personal financial data: returned only to the employee, `FINANCE` and `ADMIN` (`details_visible`); approvers and auditors see the method only. They are never written to audit events, notifications or logs, and never sent to the accounting system. Recording them pays no one.
+- **Export.** One journal entry per report: a debit line per expense (each with its own category account) and the report total credited to the liability, posted on the approval date. Verified live against the QuickBooks sandbox and the local ERPNext.
+- **Lock order** becomes approver assignment → report → drafts (by ID) → approval request → export job.
+- **Responsive UI.** Under 640px: a compact header (brand and sign-out on one line, swipeable navigation), list tables shown as labelled cards, 16px inputs (no iOS zoom on focus), 44px touch targets, and a pinned submit bar. The receipt picker lists JPEG explicitly, so iOS converts HEIC photos. The Playwright flow runs on desktop and on a Pixel 7 profile.
+
+**Why:** Reports are how employees think about expenses (a trip, a month). Approving the whole report keeps routing and authority simple, and taking the strictest expense means one problem expense can't slip through on a clean report. Keeping payment details away from approvers and out of audit, logs and the ERP limits who sees personal financial data to the people who pay.
+
+**Consequences:**
+- Reimbursement details are stored in plain columns (protected by the database's encryption at rest and by access control, not field encryption); retention for them is still to be decided. Payment itself stays outside the system.
+- A rejected report locks its expenses; they can't be moved to another report.
+- Reports are single-currency; an employee with expenses in two currencies files two reports.
+- Old one-expense reports have no reimbursement method; that matters only if one is reopened by a question, when submission then asks for it.
+

@@ -1,16 +1,20 @@
-"""Expense claim lifecycle (FR-008, ADR-015).
+"""Expense claim (expense report) lifecycle (FR-008, ADR-015, ADR-019).
 
-A claim is the submitted form of a READY draft. Draft states (NEEDS_INFO, READY) live on the
-draft; claim states start at submission. After approval, the export states track the claim's
-transfer to the accounting system (ADR-016); a failed export can be retried.
+A claim is an expense report: a title, how the employee is reimbursed, and one or more
+expenses (drafts), each with its receipt. The employee assembles it as DRAFT and submits the
+whole report; approvers decide on the whole report. After approval, the export states track
+its transfer to the accounting system (ADR-016); a failed export can be retried.
 """
 
 from enum import StrEnum
 
 
 class ClaimStatus(StrEnum):
+    # Being assembled by the employee; not yet submitted.
+    DRAFT = "DRAFT"
     PENDING_APPROVAL = "PENDING_APPROVAL"
-    # An approver asked the employee a question; the draft is editable again until resubmitted.
+    # An approver asked the employee a question; the report and its expenses are editable
+    # again until resubmitted.
     NEEDS_INFO = "NEEDS_INFO"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
@@ -19,9 +23,8 @@ class ClaimStatus(StrEnum):
     EXPORT_FAILED = "EXPORT_FAILED"
 
 
-# None is "no claim yet".
-_TRANSITIONS: dict[ClaimStatus | None, frozenset[ClaimStatus]] = {
-    None: frozenset({ClaimStatus.PENDING_APPROVAL}),
+_TRANSITIONS: dict[ClaimStatus, frozenset[ClaimStatus]] = {
+    ClaimStatus.DRAFT: frozenset({ClaimStatus.PENDING_APPROVAL}),
     ClaimStatus.PENDING_APPROVAL: frozenset(
         {ClaimStatus.NEEDS_INFO, ClaimStatus.APPROVED, ClaimStatus.REJECTED}
     ),
@@ -33,11 +36,18 @@ _TRANSITIONS: dict[ClaimStatus | None, frozenset[ClaimStatus]] = {
     ClaimStatus.EXPORT_FAILED: frozenset({ClaimStatus.EXPORT_PENDING}),
 }
 
+# Where the employee may change the report and its expenses.
+_EDITABLE = frozenset({ClaimStatus.DRAFT, ClaimStatus.NEEDS_INFO})
 
-def can_transition(current: ClaimStatus | None, target: ClaimStatus) -> bool:
+
+def can_transition(current: ClaimStatus, target: ClaimStatus) -> bool:
     return target in _TRANSITIONS[current]
 
 
+def report_editable(status: ClaimStatus) -> bool:
+    return status in _EDITABLE
+
+
 def draft_editable(status: ClaimStatus | None) -> bool:
-    """The employee may edit the draft before submission and while a question is open."""
-    return status is None or status is ClaimStatus.NEEDS_INFO
+    """An expense is editable when it's in no report, or its report is editable."""
+    return status is None or report_editable(status)

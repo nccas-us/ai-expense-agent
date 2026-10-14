@@ -159,18 +159,24 @@ class TestQueueing:
 
         [sent] = adapter.calls
         assert sent.idempotency_key == export_idempotency_key(uuid.UUID(claim["claim_id"]))
-        assert (sent.merchant, str(sent.amount.amount), sent.amount.currency) == (
+        assert (sent.title, str(sent.total.amount), sent.total.currency) == (
+            "Client visit",
+            "48.27",
+            "USD",
+        )
+        assert sent.employee_user_id == EMPLOYEE_A.identity.user_id
+        [expense] = sent.lines
+        assert (expense.merchant, str(expense.amount.amount), expense.amount.currency) == (
             "Acme Bistro",
             "48.27",
             "USD",
         )
-        assert (sent.category_code, sent.category_name) == ("MEALS", "Meals")
-        assert dict(sent.category_external_mapping) == {"gl_account": "6420"}
-        assert (sent.business_purpose, sent.employee_user_id) == (
-            "Client lunch",
-            EMPLOYEE_A.identity.user_id,
-        )
-        assert len(sent.receipt_sha256) == 64
+        assert (expense.category_code, expense.category_name) == ("MEALS", "Meals")
+        assert dict(expense.category_external_mapping) == {"gl_account": "6420"}
+        assert expense.business_purpose == "Client lunch"
+        assert len(expense.receipt_sha256) == 64
+        # How the employee is paid is not the accounting system's business.
+        assert not any("zelle" in field or "check" in field for field in vars(sent))
 
     def test_without_an_adapter_nothing_is_queued(
         self, api_client: TestClient, db_engine: Engine, storage_root: Path

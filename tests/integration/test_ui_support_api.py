@@ -122,7 +122,8 @@ class TestReceiptContent:
 class TestApproverEvidence:
     def test_assigned_approver_reads_receipt_extraction_and_draft(self, h: ClaimHarness) -> None:
         claim = h.submitted()
-        receipt_id, draft_id = claim["receipt_id"], claim["draft_id"]
+        [item] = claim["items"]
+        receipt_id, draft_id = item["receipt_id"], item["draft_id"]
         reads = [
             f"/api/v1/receipts/{receipt_id}",
             f"/api/v1/receipts/{receipt_id}/content",
@@ -137,13 +138,13 @@ class TestApproverEvidence:
 
     def test_read_access_is_not_write_access(self, h: ClaimHarness) -> None:
         claim = h.submitted()
-        draft_id = uuid.UUID(claim["draft_id"])
+        draft_id = uuid.UUID(claim["items"][0]["draft_id"])
         assert h.patch(draft_id, {"project_code": "X"}, APPROVER_ONLY_A).status_code == 403
         assert h.assess(draft_id, APPROVER_ONLY_A).status_code == 403
 
     def test_reassigned_approver_keeps_read_access(self, h: ClaimHarness) -> None:
         claim = h.submitted()
         h.assign(EMPLOYEE_A, APPROVER_A2)
-        url = f"/api/v1/receipts/{claim['receipt_id']}/content"
+        url = f"/api/v1/receipts/{claim['items'][0]['receipt_id']}/content"
         for who in (APPROVER_ONLY_A, APPROVER_A2):
             assert h.client.get(url, headers=who.headers).status_code == 200

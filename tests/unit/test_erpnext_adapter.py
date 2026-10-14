@@ -4,7 +4,6 @@ instance is the opt-in `tests/integration/test_erpnext_live.py`."""
 import json
 import uuid
 from collections.abc import Callable
-from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any, ClassVar
 
@@ -12,37 +11,20 @@ import httpx2
 import pytest
 
 from app.config import Settings
-from app.domain.expenses.exports import export_idempotency_key
 from app.domain.money import Money
 from app.integrations.accounting.base import ApprovedExpenseClaim, ExportRejected, ExportUnavailable
 from app.integrations.accounting.erpnext import ERPNextExportAdapter
 from app.integrations.accounting.factory import build_export_adapter
+from tests.fixtures.exports import approved_claim, line
 
 CLAIM_ID = uuid.UUID("5c1a0000-0000-4000-8000-000000000001")
 MAPPING = {"erpnext": {"expense_account": "Meals - ED", "cost_center": "Sales - ED"}}
 
 
 def claim(**overrides: Any) -> ApprovedExpenseClaim:
-    values: dict[str, Any] = {
-        "claim_id": CLAIM_ID,
-        "organization_id": uuid.uuid4(),
-        "idempotency_key": export_idempotency_key(CLAIM_ID),
-        "employee_user_id": uuid.uuid4(),
-        "merchant": "Acme Bistro",
-        "transaction_date": date(2026, 10, 10),
-        "amount": Money(Decimal("48.27"), "USD"),
-        "category_code": "MEALS",
-        "category_name": "Meals",
-        "category_external_mapping": MAPPING,
-        "business_purpose": "Client lunch",
-        "project_code": "P-1",
-        "client_name": None,
-        "receipt_id": uuid.uuid4(),
-        "receipt_sha256": "0" * 64,
-        "approved_at": datetime(2026, 10, 13, tzinfo=UTC),
-    }
-    values.update(overrides)
-    return ApprovedExpenseClaim(**values)
+    overrides.setdefault("category_external_mapping", MAPPING)
+    overrides.setdefault("project_code", "P-1")
+    return approved_claim(overrides.pop("claim_id", CLAIM_ID), **overrides)
 
 
 Handler = Callable[[httpx2.Request], httpx2.Response]
@@ -99,26 +81,57 @@ class TestJournalEntry:
         assert result.external_reference == "ACC-JV-2026-00001"
         [entry] = server.entries
         assert entry["doctype"] == "Journal Entry"
+        # Booked on the approval date: that's when the company owes the employee.
         assert (entry["company"], entry["posting_date"], entry["docstatus"]) == (
             "Expense Demo",
-            "2026-10-10",
+            "2026-10-13",
             1,
         )
         assert (entry["cheque_no"], entry["cheque_date"]) == (
             f"expense-claim:{CLAIM_ID}",
-            "2026-10-10",
+            "2026-10-13",
         )
         assert entry["accounts"] == [
             {
                 "account": "Meals - ED",
                 "debit_in_account_currency": "48.27",
+                "user_remark": "2026-10-10 | Acme Bistro | Client lunch | Project P-1",
                 "cost_center": "Sales - ED",
             },
             {"account": "Expense Claims Payable - ED", "credit_in_account_currency": "48.27"},
         ]
-        assert entry["user_remark"] == (
-            f"Expense claim {CLAIM_ID} | Acme Bistro | Client lunch | Project P-1"
+        assert entry["user_remark"] == f"Expense report {CLAIM_ID} | Client visit"
+
+    def test_a_report_becomes_one_entry_with_a_debit_per_expense(self) -> None:
+        server = FakeERPNext()
+        travel = {"erpnext": {"expense_account": "Travel Expenses - ED"}}
+        report = approved_claim(
+            CLAIM_ID,
+            lines=[
+                line(category_external_mapping=MAPPING, amount=Money(Decimal("48.27"), "USD")),
+                line(
+                    merchant="Metro Cab",
+                    category_external_mapping=travel,
+                    amount=Money(Decimal("21.50"), "USD"),
+                ),
+            ],
         )
+        adapter(server).export_claim(report)
+
+        [entry] = server.entries
+        rows = [
+            (
+                row["account"],
+                row.get("debit_in_account_currency"),
+                row.get("credit_in_account_currency"),
+            )
+            for row in entry["accounts"]
+        ]
+        assert rows == [
+            ("Meals - ED", "48.27", None),
+            ("Travel Expenses - ED", "21.50", None),
+            ("Expense Claims Payable - ED", None, "69.77"),
+        ]
 
     def test_amount_is_a_decimal_string_never_a_float(self) -> None:
         server = FakeERPNext()

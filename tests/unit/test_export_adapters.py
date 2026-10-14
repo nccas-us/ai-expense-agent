@@ -1,36 +1,17 @@
 import uuid
-from datetime import UTC, date, datetime
-from decimal import Decimal
 
 import pytest
 
 from app.config import Settings
 from app.domain.expenses.exports import export_idempotency_key
-from app.domain.money import Money
 from app.integrations.accounting.base import ApprovedExpenseClaim
 from app.integrations.accounting.factory import build_export_adapter
 from app.integrations.accounting.mock import MockExportAdapter
+from tests.fixtures.exports import approved_claim
 
 
 def claim(claim_id: uuid.UUID) -> ApprovedExpenseClaim:
-    return ApprovedExpenseClaim(
-        claim_id=claim_id,
-        organization_id=uuid.uuid4(),
-        idempotency_key=export_idempotency_key(claim_id),
-        employee_user_id=uuid.uuid4(),
-        merchant="Acme Bistro",
-        transaction_date=date(2026, 10, 10),
-        amount=Money(Decimal("48.27"), "USD"),
-        category_code="MEALS",
-        category_name="Meals",
-        category_external_mapping={},
-        business_purpose="Client lunch",
-        project_code=None,
-        client_name=None,
-        receipt_id=uuid.uuid4(),
-        receipt_sha256="0" * 64,
-        approved_at=datetime(2026, 10, 13, tzinfo=UTC),
-    )
+    return approved_claim(claim_id)
 
 
 def test_idempotency_key_is_stable_per_claim() -> None:

@@ -3,7 +3,6 @@ the opt-in `tests/integration/test_quickbooks_live.py` (QBO_LIVE=1)."""
 
 import json
 import uuid
-from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, ClassVar
@@ -25,32 +24,16 @@ from app.integrations.accounting.quickbooks import (
     doc_number,
     request_id,
 )
+from tests.fixtures.exports import approved_claim, line
 
 CLAIM_ID = uuid.UUID("5c1a0000-0000-4000-8000-000000000002")
 REALM = "9341450000000000"
 
 
 def claim(**overrides: Any) -> ApprovedExpenseClaim:
-    values: dict[str, Any] = {
-        "claim_id": CLAIM_ID,
-        "organization_id": uuid.uuid4(),
-        "idempotency_key": export_idempotency_key(CLAIM_ID),
-        "employee_user_id": uuid.uuid4(),
-        "merchant": "Acme Bistro",
-        "transaction_date": date(2026, 10, 10),
-        "amount": Money(Decimal("48.27"), "USD"),
-        "category_code": "MEALS",
-        "category_name": "Meals",
-        "category_external_mapping": {"quickbooks": {"expense_account_id": "13"}},
-        "business_purpose": "Client lunch",
-        "project_code": None,
-        "client_name": "Globex",
-        "receipt_id": uuid.uuid4(),
-        "receipt_sha256": "ab" * 32,
-        "approved_at": datetime(2026, 10, 13, tzinfo=UTC),
-    }
-    values.update(overrides)
-    return ApprovedExpenseClaim(**values)
+    overrides.setdefault("category_external_mapping", {"quickbooks": {"expense_account_id": "13"}})
+    overrides.setdefault("client_name", "Globex")
+    return approved_claim(overrides.pop("claim_id", CLAIM_ID), **overrides)
 
 
 class MemoryStore:
@@ -132,7 +115,8 @@ class TestJournalEntry:
 
         assert result.external_reference == "JournalEntry:100"
         [entry] = server.entries.values()
-        assert (entry["TxnDate"], entry["DocNumber"]) == ("2026-10-10", doc_number(CLAIM_ID))
+        # Booked on the approval date: that's when the company owes the employee.
+        assert (entry["TxnDate"], entry["DocNumber"]) == ("2026-10-13", doc_number(CLAIM_ID))
         lines = [
             (
                 line["JournalEntryLineDetail"]["PostingType"],
@@ -142,14 +126,55 @@ class TestJournalEntry:
             for line in entry["Line"]
         ]
         assert lines == [("Debit", 48.27, "13"), ("Credit", 48.27, "1150040000")]
-        assert entry["PrivateNote"] == (
-            f"Expense claim {CLAIM_ID} | Receipt abababababab | Client Globex"
-        )
+        assert entry["PrivateNote"] == f"Expense report {CLAIM_ID} | Client visit"
+        assert entry["Line"][0]["Description"] == "2026-10-10 | Acme Bistro | Client lunch"
         post = next(
             r for r in server.requests if r.method == "POST" and "journalentry" in r.url.path
         )
         assert post.url.params["minorversion"] == "75"
         assert post.headers["Authorization"] == "Bearer access-1"
+
+    def test_a_report_becomes_one_entry_with_a_debit_per_expense(self) -> None:
+        server = FakeIntuit()
+        report = approved_claim(
+            CLAIM_ID,
+            lines=[
+                line(category_external_mapping={"quickbooks": {"expense_account_id": "13"}}),
+                line(
+                    merchant="Metro Cab",
+                    amount=Money(Decimal("21.50"), "USD"),
+                    category_external_mapping={"quickbooks": {"expense_account_id": "22"}},
+                ),
+            ],
+        )
+        adapter(server).export_claim(report)
+        [entry] = server.entries.values()
+        rows = [
+            (
+                row["JournalEntryLineDetail"]["PostingType"],
+                row["Amount"],
+                row["JournalEntryLineDetail"]["AccountRef"]["value"],
+            )
+            for row in entry["Line"]
+        ]
+        assert rows == [
+            ("Debit", 48.27, "13"),
+            ("Debit", 21.5, "22"),
+            ("Credit", 69.77, "1150040000"),
+        ]
+
+    def test_one_unmapped_line_rejects_the_whole_report(self) -> None:
+        server = FakeIntuit()
+        report = approved_claim(
+            CLAIM_ID,
+            lines=[
+                line(category_external_mapping={"quickbooks": {"expense_account_id": "13"}}),
+                line(category_external_mapping={}),
+            ],
+        )
+        with pytest.raises(ExportRejected, match="QBO_ACCOUNT_NOT_MAPPED"):
+            adapter(server).export_claim(report)
+        assert server.entries == {}
 
     def test_requestid_fits_intuits_limit_after_url_encoding(self) -> None:
         # Found against the sandbox: "expense-claim:<uuid>" is 50 chars but 52 once the colon

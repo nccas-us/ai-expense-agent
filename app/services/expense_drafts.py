@@ -511,11 +511,11 @@ class ExpenseDraftService:
         draft = self._visible_draft(principal, draft_id, for_update=True)
         if not can_edit_expense_draft(principal, draft.employee_user_id):
             raise AuthorizationError("Only the employee who owns the draft can edit it.")
-        claim = self._claims.get_for_draft(draft.organization_id, draft.id)
+        claim = self._claims.claim_for_draft(draft.organization_id, draft.id)
         if claim is not None and not draft_editable(ClaimStatus(claim.status)):
-            # The claim's copy is what approvers are deciding on; edits wait for a question.
+            # The report's copy is what approvers are deciding on; edits wait for a question.
             raise DraftLocked(
-                "The draft was submitted and can't be changed now.",
+                "The expense's report was submitted; it can't be changed now.",
                 details={"claim_id": str(claim.id), "claim_status": claim.status},
             )
 
@@ -649,7 +649,7 @@ class ExpenseDraftService:
         job = self._jobs.get_for_entity(
             draft.organization_id, JobType.EXPENSE_CATEGORIZATION, draft.id
         )
-        claim = self._claims.get_for_draft(draft.organization_id, draft.id)
+        claim = self._claims.claim_for_draft(draft.organization_id, draft.id)
         return DraftView(
             draft_id=draft.id,
             receipt_id=draft.receipt_id,

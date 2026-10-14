@@ -116,8 +116,14 @@ Examples:
 - Auditor: read-only scoped access.
 - Admin: configuration, not automatically unrestricted secret access.
 
+### Reimbursement details (ADR-019)
+- A report's Zelle account or check payee and mailing address are personal financial data. The API returns them to the report's employee, `FINANCE` and `ADMIN` only; approvers and auditors see the method (`details_visible: false`).
+- They are validated server-side (email or US mobile; US address); errors name the field and never echo the value. They are never written to audit events (which record the method and changed field names only), notifications or logs, and never included in the accounting export.
+- Stored in plain columns, protected by database encryption at rest and access control; field-level encryption and a retention period are open items. The system records how to pay; it never pays.
+
 ### Web UI (ADR-018)
 - Same origin as the API (Vite proxy in development, a reverse proxy in production); the API sets no CORS headers.
+- Responsive down to phone width (ADR-019); the same pages and the same API authorization on every device.
 - Development sign-in only: the bearer token lives in `sessionStorage`, never `localStorage`, and isn't a cookie, so there is no CSRF surface. Any script on the page could read it, so the UI loads no third-party scripts and never renders HTML from data (React escaping; no `dangerouslySetInnerHTML`). OIDC with PKCE replaces this before production.
 - Receipt files are fetched with the token into revocable blob URLs. The file endpoint re-checks the SHA-256 and sends `nosniff`, `no-store` and a sandboxing CSP, so an uploaded file can't be served as something else or run script.
 

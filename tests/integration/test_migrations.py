@@ -28,6 +28,7 @@ APPLICATION_TABLES = {
     "approval_actions",
     "notification_outbox",
     "export_jobs",
+    "expense_claim_items",
 }
 MUTATION_GUARDS = (
     "audit_events_reject_mutation",

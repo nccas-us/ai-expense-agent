@@ -35,7 +35,9 @@ Error codes in use:
 | 401 | `AUTHENTICATION_REQUIRED` | Missing, malformed or unknown bearer token |
 | 403 | `FORBIDDEN` | Role can never perform the action |
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
-| 409 | `DRAFT_LOCKED` | Draft's claim is pending or decided (`details.claim_id`, `details.claim_status`) |
+| 409 | `DRAFT_LOCKED` | The expense's report is pending or decided (`details.claim_id`, `details.claim_status`) |
+| 409 | `REPORT_LOCKED` | Report is pending or decided (`details.claim_id`, `details.claim_status`) |
+| 409 | `DRAFT_IN_ANOTHER_REPORT` | Expense already belongs to another report (`details.claim_id`) |
 | 409 | `EXPORT_NOT_CONFIGURED` | `EXPORT_ADAPTER=none`: this deployment doesn't export |
 | 409 | `INVALID_STATE_TRANSITION` | Approval step no longer pending, or the claim can't make that move (`details.status`) |
 | 404 | `ASSESSMENT_NOT_AVAILABLE` | Draft is visible to the caller but has never been assessed |
@@ -47,7 +49,10 @@ Error codes in use:
 | 415 | `UNSUPPORTED_RECEIPT_TYPE` | Not JPEG/PNG/PDF by magic bytes, or declared type/extension contradicts contents |
 | 422 | `EMPTY_RECEIPT` | Zero-byte upload |
 | 422 | `INVALID_CATEGORY` | Category is unknown in the caller's organization, or inactive |
-| 422 | `DRAFT_NOT_READY` | Submitting a draft that isn't `READY` (`details.issue_codes`) |
+| 422 | `DRAFT_NOT_READY` | Submitting a report with an expense that isn't `READY` (`details.draft_ids`) |
+| 422 | `REPORT_EMPTY` | Submitting a report with no expenses |
+| 422 | `REIMBURSEMENT_REQUIRED` | Submitting a report with no reimbursement method |
+| 422 | `REPORT_CURRENCY_MIXED` | A report's expenses use more than one currency (`details.currencies`) |
 | 422 | `APPROVER_NOT_CONFIGURED` | No approver is assigned to the employee |
 | 422 | `POLICY_SET_INVALID` | Policy set can't be activated (`details.errors`, e.g. `UNKNOWN_CATEGORY`) |
 | 422 | `VALIDATION_ERROR` | Malformed request (missing field, bad UUID, bad header) |
@@ -250,14 +255,13 @@ The latest assessment; visible to whoever can see the draft. `404 ASSESSMENT_NOT
 - `duplicates`: earlier drafts in the organization, strongest first, at most 10. `candidate_draft_id` is `null` when the caller can't see the other draft.
 - `stale` is true when the draft's version or the active policy set changed since; assess again.
 
-### POST `/expense-drafts/{draft_id}/submit` (implemented)
-Owner only (`403` for other same-organization readers). Requires a `READY` draft (`422 DRAFT_NOT_READY`, `details.issue_codes`) and an approver assigned to the employee (`422 APPROVER_NOT_CONFIGURED`). Runs a fresh assessment, copies the draft into the claim and opens the first approval step; `201` with the claim (see §7). Idempotent: a pending or decided claim is returned unchanged with `200`. After an approver's question (`NEEDS_INFO`) it resubmits (`201`, `submission_number` + 1). While the claim is pending or decided the draft can't be edited (`409 DRAFT_LOCKED`). ADR-015.
+Expenses are submitted as part of an expense report (§7, ADR-019); there is no per-draft submit. A draft whose report is pending or decided can't be edited (`409 DRAFT_LOCKED`). Draft responses include `claim_id` and `claim_status` of the report it's in.
 
 ## 6a. Expense Categories (implemented)
 Organization configuration (ADR-013). Writes require `ADMIN` (others: `403`).
 
 ### GET `/expense-categories`
-Every authenticated member of the organization. All categories ordered by code, including inactive ones (`active: false`), since drafts may refer to them.
+Every authenticated member of the organization. All categories ordered by code (`OTHER`, the catch-all, last), including inactive ones (`active: false`), since drafts may refer to them.
 ```json
 [{"category_id": "uuid", "code": "MEALS", "name": "Meals", "description": "Restaurants and cafes", "active": true, "created_at": "...", "updated_at": "..."}]
 ```
@@ -278,54 +282,77 @@ Any of `name`, `description` (nullable), `active`, `external_mapping`. Deactivat
 ### DELETE `/merchant-category-mappings/{mapping_id}`
 `204`. Drafts that already used the mapping keep their category.
 
-## 7. Claims (implemented)
-Visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step of the claim was ever assigned to; others get `404`.
+## 7. Expense Reports (claims, implemented)
+An expense report (the API's "claim") holds one or more expenses (drafts, each with its receipt) and how the employee is reimbursed. It is assembled as `DRAFT`, then submitted, approved and exported as a whole (ADR-015, ADR-019). Visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step of it was ever assigned to; others get `404`.
+
+### POST `/claims`
+`EMPLOYEE` only. `{"title": "October trip", "reimbursement": {...}}` (reimbursement optional) → `201` with the report in `DRAFT`.
+
+Reimbursement body:
+```json
+{"method": "ZELLE", "zelle_account": "alex@example.com"}
+```
+```json
+{"method": "CHECK", "check_payable_to": "Alex Example",
+ "mailing_address": {"line1": "1 Main St", "line2": "Apt 2", "city": "Springfield", "state": "IL", "postal_code": "62701"}}
+```
+Zelle takes an email or a US mobile number (stored lower-cased or as `+1XXXXXXXXXX`). Checks need the payee, a street, city, two-letter US state and a ZIP or ZIP+4. A bad value is `422 VALIDATION_ERROR` with `details.field` naming it; the value is never echoed.
+
+### PATCH `/claims/{claim_id}`
+Owner, in `DRAFT` or `NEEDS_INFO` (otherwise `409 REPORT_LOCKED`). `title` and/or `reimbursement` (`null` clears it; a new method replaces the old method's details).
+
+### DELETE `/claims/{claim_id}`
+Owner, `DRAFT` only (never submitted). `204`; its expenses become unassigned.
+
+### POST `/claims/{claim_id}/items` and DELETE `/claims/{claim_id}/items/{draft_id}`
+Owner, in `DRAFT` or `NEEDS_INFO`. Add `{"draft_id": "uuid"}` (one of the owner's drafts; adding it again is a no-op; a draft in another report is `409 DRAFT_IN_ANOTHER_REPORT` with `details.claim_id`) or remove an expense. Both return the report.
+
+### POST `/claims/{claim_id}/submit`
+Owner. Requires at least one expense (`422 REPORT_EMPTY`), every expense `READY` (`422 DRAFT_NOT_READY`, `details.draft_ids`), a reimbursement method (`422 REIMBURSEMENT_REQUIRED`), one currency across the expenses (`422 REPORT_CURRENCY_MIXED`, `details.currencies`), and an approver assigned to the employee (`422 APPROVER_NOT_CONFIGURED`). Assesses every expense again, copies their values onto the items, takes the strictest decision and the union of required approvals, and opens the first approval step: `201`. Idempotent: a pending or decided report is returned unchanged (`200`). From `NEEDS_INFO` it resubmits (`submission_number` + 1).
 
 ### GET `/claims/{claim_id}`
 ```json
 {
-  "claim_id": "uuid", "draft_id": "uuid", "receipt_id": "uuid", "employee_user_id": "uuid",
-  "status": "PENDING_APPROVAL",
-  "submission_number": 1, "draft_version": 3,
-  "merchant": "Acme Bistro", "transaction_date": "2026-10-10",
-  "amount": {"amount": "48.27", "currency": "USD"}, "category_id": "uuid",
-  "business_purpose": "Client lunch", "project_code": null, "client_name": null,
-  "approval_plan": ["MANAGER", "FINANCE"], "routing_config_version": "approval-routing-v1",
-  "assessment": {"assessment_id": "uuid", "decision": "REVIEW", "reason_codes": ["APPROVAL_REQUIRED"],
-                 "required_approvals": ["FINANCE"], "policy_set_id": "uuid"},
-  "approvals": [
-    {"approval_request_id": "uuid", "submission_number": 1, "sequence": 1, "level": "MANAGER",
-     "approver_user_id": "uuid", "approver_role": null, "status": "APPROVED", "assessment_id": "uuid",
-     "completed_by_user_id": "uuid", "completed_at": "...", "created_at": "...",
-     "actions": [{"action": "APPROVE", "actor_user_id": "uuid", "reason_code": null,
-                  "comment": "Within policy.", "created_at": "..."}]},
-    {"approval_request_id": "uuid", "submission_number": 1, "sequence": 2, "level": "FINANCE",
-     "approver_user_id": null, "approver_role": "FINANCE", "status": "PENDING", "actions": []}
+  "claim_id": "uuid", "employee_user_id": "uuid", "title": "October trip",
+  "status": "PENDING_APPROVAL", "submission_number": 1,
+  "reimbursement": {"method": "ZELLE", "zelle_account": "alex@example.com", "check_payable_to": null,
+                    "check_address": null, "details_visible": true},
+  "total": {"amount": "69.77", "currency": "USD"}, "item_count": 2,
+  "decision": "REVIEW", "approval_plan": ["MANAGER"], "routing_config_version": "approval-routing-v1",
+  "items": [
+    {"draft_id": "uuid", "receipt_id": "uuid", "position": 0, "merchant": "Acme Bistro",
+     "transaction_date": "2026-10-10", "amount": {"amount": "48.27", "currency": "USD"},
+     "category_id": "uuid", "business_purpose": "Client lunch", "project_code": null, "client_name": null,
+     "draft_status": "READY", "decision": "REVIEW", "reason_codes": ["POLICY_WARN"], "assessment_id": "uuid"}
   ],
+  "approvals": [{"approval_request_id": "uuid", "submission_number": 1, "sequence": 1, "level": "MANAGER",
+                 "approver_user_id": "uuid", "approver_role": null, "status": "PENDING", "actions": [], "...": "..."}],
+  "export": null,
   "submitted_at": "...", "decided_at": null, "created_at": "...", "updated_at": "..."
 }
 ```
-- `status`: `PENDING_APPROVAL`, `NEEDS_INFO` (an approver asked a question; edit the draft and resubmit), `APPROVED`, `REJECTED` (final), then `EXPORT_PENDING`, `EXPORTED` or `EXPORT_FAILED` (§10).
-- `export`: the latest export job, or `null` (single-claim reads only).
-- `approvals` lists every step of every submission. `CANCELLED` steps were moved to a new approver.
+- `status`: `DRAFT`, `PENDING_APPROVAL`, `NEEDS_INFO` (an approver asked a question; edit and resubmit), `APPROVED`, `REJECTED` (final), then `EXPORT_PENDING`, `EXPORTED` or `EXPORT_FAILED` (§10).
+- `reimbursement`: for approvers and auditors, `details_visible` is `false` and only `method` is set.
+- `items` show the drafts' current values while the report is editable, and the submitted copies afterwards. `decision` is the strictest of the items' decisions.
+- `approvals` lists every step of every submission; `CANCELLED` steps were moved to a new approver. `approvals` and `export` are single-report reads only.
 
-### GET `/claims/{claim_id}/assessment`
-The full assessment of the latest submission (same shape as §6 `GET .../assessment`), for everyone who can see the claim. This is how approvers see policy and duplicate evidence.
+### GET `/claims/{claim_id}/items/{draft_id}/assessment`
+The assessment of one expense in the latest submission (same shape as §6 `GET .../assessment`), or that expense's latest assessment while the report is being assembled. For everyone who can see the report: this is how approvers see policy and duplicate evidence.
 
 ### GET `/claims`
-Query: `status`, `employee_user_id` (org-wide readers only; others get `403` for anyone but themselves), `limit` (1–100, default 50), `offset`. Newest first. `FINANCE`/`ADMIN`/`AUDITOR` see the organization's claims; everyone else sees their own (approvers use the inbox). List items omit `assessment` and `approvals` (`null`). Date and category filters are not built yet.
+Query: `status`, `employee_user_id` (org-wide readers only; others get `403` for anyone but themselves), `limit` (1–100, default 50), `offset`. Newest first. Employees see their own reports; `FINANCE`/`ADMIN`/`AUDITOR` see the organization's.
 
-Request-info is an approval action (§8), not a claim endpoint.
+Request-info is an approval action (§8).
 
 ## 8. Approvals (implemented)
 Authority comes from the step's assignment and the caller's role, never from the body: a `MANAGER` step needs the assigned user with role `APPROVER`, a `FINANCE` step needs role `FINANCE`. Nobody acts on their own claim, and one person can't approve two steps of one submission. Callers who can see the claim but lack authority get `403`; others get `404`. Each action returns the claim (§7). Repeating the action that closed a step returns the claim unchanged (`200`); any other action on a closed step is `409 INVALID_STATE_TRANSITION` (`details.status`). Comments and questions are whitespace-collapsed and card-number-length digit runs are masked. ADR-015.
 
 ### GET `/approvals/inbox`
-Pending steps for the caller: assigned to them (with `APPROVER`) or to the `FINANCE` pool (with `FINANCE`), never their own claims. Oldest first, `limit` ≤ 100.
+Pending steps for the caller: assigned to them (with `APPROVER`) or to the `FINANCE` pool (with `FINANCE`), never their own reports. Oldest first, `limit` ≤ 100.
 ```json
 [{"approval_request_id": "uuid", "claim_id": "uuid", "level": "MANAGER", "submission_number": 1, "sequence": 1,
-  "requested_at": "...", "employee_user_id": "uuid", "merchant": "Acme Bistro", "transaction_date": "2026-10-10",
-  "amount": {"amount": "48.27", "currency": "USD"}, "category_id": "uuid", "decision": "AUTO_PROCESS"}]
+  "requested_at": "...", "employee_user_id": "uuid", "title": "October trip",
+  "total": {"amount": "69.77", "currency": "USD"}, "item_count": 2, "decision": "REVIEW"}]
 ```
 
 ### POST `/approval-requests/{approval_request_id}/approve`

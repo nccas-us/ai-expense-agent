@@ -7,8 +7,7 @@ QBO_LIVE=1; needs QBO_CLIENT_ID, QBO_CLIENT_SECRET, QBO_REFRESH_TOKEN and QBO_RE
 """
 
 import os
-import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -16,7 +15,6 @@ import httpx2
 import pytest
 
 from app.config import Settings
-from app.domain.expenses.exports import export_idempotency_key
 from app.domain.money import Money
 from app.integrations.accounting.base import ApprovedExpenseClaim
 from app.integrations.accounting.quickbooks import (
@@ -27,6 +25,7 @@ from app.integrations.accounting.quickbooks import (
     QuickBooksTokens,
     doc_number,
 )
+from tests.fixtures.exports import approved_claim, line
 
 pytestmark = [
     pytest.mark.quickbooks_live,
@@ -34,6 +33,7 @@ pytestmark = [
 ]
 
 LIABILITY = "Expense Claims Payable"
+APPROVED_AT = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
 
 
 class Sandbox:
@@ -91,25 +91,24 @@ def sandbox() -> Sandbox:
     return Sandbox()
 
 
-def synthetic_claim(expense_account_id: str) -> ApprovedExpenseClaim:
-    claim_id = uuid.uuid4()
-    return ApprovedExpenseClaim(
-        claim_id=claim_id,
-        organization_id=uuid.uuid4(),
-        idempotency_key=export_idempotency_key(claim_id),
-        employee_user_id=uuid.uuid4(),
-        merchant="Acme Bistro (synthetic test)",
-        transaction_date=date(2026, 10, 10),
-        amount=Money(Decimal("48.27"), "USD"),
-        category_code="MEALS",
-        category_name="Meals",
-        category_external_mapping={"quickbooks": {"expense_account_id": expense_account_id}},
-        business_purpose="Client lunch",
-        project_code="P-1",
-        client_name=None,
-        receipt_id=uuid.uuid4(),
-        receipt_sha256="ab" * 32,
-        approved_at=datetime.now(UTC),
+def synthetic_claim(meals_account: str, travel_account: str) -> ApprovedExpenseClaim:
+    """A two-expense report: one entry, a debit per expense, the total credited."""
+    return approved_claim(
+        title="Client visit (synthetic test)",
+        approved_at=APPROVED_AT,
+        lines=[
+            line(
+                merchant="Acme Bistro (synthetic test)",
+                amount=Money(Decimal("48.27"), "USD"),
+                category_external_mapping={"quickbooks": {"expense_account_id": meals_account}},
+                project_code="P-1",
+            ),
+            line(
+                merchant="Metro Cab (synthetic test)",
+                amount=Money(Decimal("21.50"), "USD"),
+                category_external_mapping={"quickbooks": {"expense_account_id": travel_account}},
+            ),
+        ],
     )
 
 
@@ -118,7 +117,8 @@ def test_export_creates_one_balanced_entry_and_retries_find_it(sandbox: Sandbox)
         LIABILITY, AccountType="Other Current Liability", AccountSubType="OtherCurrentLiabilities"
     )
     expense = sandbox.account_id("Meals and Entertainment")
-    claim = synthetic_claim(expense)
+    travel = sandbox.account_id("Travel")
+    claim = synthetic_claim(expense, travel)
 
     def adapter() -> QuickBooksExportAdapter:
         return QuickBooksExportAdapter(
@@ -136,7 +136,7 @@ def test_export_creates_one_balanced_entry_and_retries_find_it(sandbox: Sandbox)
     entry_id = first.external_reference.removeprefix("JournalEntry:")
     entry = sandbox.api("GET", f"/journalentry/{entry_id}")["JournalEntry"]
     assert entry["DocNumber"] == doc_number(claim.claim_id)
-    assert entry["TxnDate"] == "2026-10-10"
+    assert entry["TxnDate"] == APPROVED_AT.date().isoformat()
     lines = sorted(
         (
             line["JournalEntryLineDetail"]["PostingType"],
@@ -145,7 +145,9 @@ def test_export_creates_one_balanced_entry_and_retries_find_it(sandbox: Sandbox)
         )
         for line in entry["Line"]
     )
-    assert lines == [("Credit", 48.27, credit), ("Debit", 48.27, expense)]
+    assert lines == sorted(
+        [("Credit", 69.77, credit), ("Debit", 48.27, expense), ("Debit", 21.5, travel)]
+    )
     # DocNumber is generated from hex characters.
     query = f"SELECT Id FROM JournalEntry WHERE DocNumber = '{entry['DocNumber']}'"  # noqa: S608
     same_number = sandbox.api("GET", "/query", params={"query": query})

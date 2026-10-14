@@ -1,5 +1,6 @@
-"""ERPNext/Frappe export adapter (ADR-017): an approved claim becomes a submitted Journal
-Entry that debits the category's expense account and credits a configured liability account.
+"""ERPNext/Frappe export adapter (ADR-017, ADR-019): an approved expense report becomes one
+submitted Journal Entry that debits each expense's category account and credits the report
+total to a configured liability account.
 
 Journal Entry is core ERPNext accounting, so this needs no HR app and no Employee records.
 The idempotency key goes into the entry's Reference Number (`cheque_no`, with `cheque_date` as
@@ -21,6 +22,7 @@ import httpx2
 
 from app.integrations.accounting.base import (
     ApprovedExpenseClaim,
+    ApprovedExpenseLine,
     ExportRejected,
     ExportResult,
     ExportUnavailable,
@@ -79,12 +81,24 @@ class ERPNextExportAdapter:
         return ADAPTER_NAME
 
     def export_claim(self, claim: ApprovedExpenseClaim) -> ExportResult:
-        mapping = _erpnext_mapping(claim.category_external_mapping)
-        expense_account = mapping.get("expense_account")
-        if not isinstance(expense_account, str) or not expense_account:
-            raise ExportRejected("ERPNEXT_ACCOUNT_NOT_MAPPED")
-        cost_center = mapping.get("cost_center") or self._default_cost_center
-        if self._currency() != claim.amount.currency:
+        debits: list[dict[str, Any]] = []
+        for line in claim.lines:
+            mapping = _erpnext_mapping(line.category_external_mapping)
+            expense_account = mapping.get("expense_account")
+            if not isinstance(expense_account, str) or not expense_account:
+                raise ExportRejected("ERPNEXT_ACCOUNT_NOT_MAPPED")
+            debit: dict[str, Any] = {
+                "account": expense_account,
+                "debit_in_account_currency": str(line.amount.amount),
+                "user_remark": _line_remark(line),
+            }
+            cost_center = mapping.get("cost_center") or self._default_cost_center
+            if cost_center:
+                debit["cost_center"] = cost_center
+            debits.append(debit)
+        if not debits:
+            raise ExportRejected("ERPNEXT_EMPTY_REPORT")
+        if self._currency() != claim.total.currency:
             # Multi-currency entries need exchange rates; refuse rather than guess.
             raise ExportRejected("ERPNEXT_CURRENCY_MISMATCH")
 
@@ -92,26 +106,24 @@ class ERPNextExportAdapter:
         if existing is not None:
             return ExportResult(external_reference=existing)
 
-        amount = str(claim.amount.amount)
-        debit: dict[str, Any] = {
-            "account": expense_account,
-            "debit_in_account_currency": amount,
+        posting = claim.approved_at.date().isoformat()
+        credit: dict[str, Any] = {
+            "account": self._credit_account,
+            "credit_in_account_currency": str(claim.total.amount),
         }
-        if cost_center:
-            debit["cost_center"] = cost_center
+        if self._default_cost_center:
+            credit["cost_center"] = self._default_cost_center
         entry = {
             "doctype": "Journal Entry",
             "voucher_type": "Journal Entry",
             "company": self._company,
-            "posting_date": claim.transaction_date.isoformat(),
+            # Booked when approved: that's when the company owes the employee.
+            "posting_date": posting,
             "cheque_no": claim.idempotency_key,
-            "cheque_date": claim.transaction_date.isoformat(),
+            "cheque_date": posting,
             "user_remark": _remark(claim),
-            "accounts": [
-                debit,
-                {"account": self._credit_account, "credit_in_account_currency": amount},
-            ],
-            # Submit in the same call: an approved claim is a posted entry, not a draft.
+            "accounts": [*debits, credit],
+            # Submit in the same call: an approved report is a posted entry, not a draft.
             "docstatus": 1,
         }
         body = self._request("POST", _JOURNAL_ENTRY, json=entry)
@@ -176,14 +188,14 @@ def _erpnext_mapping(mapping: Mapping[str, Any]) -> Mapping[str, Any]:
 
 
 def _remark(claim: ApprovedExpenseClaim) -> str:
-    """What a bookkeeper needs to find the expense; no employee identifiers beyond the ID."""
-    parts = [
-        f"Expense claim {claim.claim_id}",
-        claim.merchant,
-        claim.business_purpose,
-    ]
-    if claim.project_code:
-        parts.append(f"Project {claim.project_code}")
-    if claim.client_name:
-        parts.append(f"Client {claim.client_name}")
+    """What a bookkeeper needs to find the report; no employee identifiers beyond the ID."""
+    return f"Expense report {claim.claim_id} | {claim.title}"[:_REMARK_LIMIT]
+
+
+def _line_remark(line: ApprovedExpenseLine) -> str:
+    parts = [line.transaction_date.isoformat(), line.merchant, line.business_purpose]
+    if line.project_code:
+        parts.append(f"Project {line.project_code}")
+    if line.client_name:
+        parts.append(f"Client {line.client_name}")
     return " | ".join(parts)[:_REMARK_LIMIT]

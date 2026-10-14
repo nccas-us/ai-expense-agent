@@ -15,7 +15,7 @@ import { PolicySetsPage } from "./pages/PolicySetsPage";
 const NAV: { to: string; label: string; roles: Role[] }[] = [
   { to: "/expenses", label: "My expenses", roles: ["EMPLOYEE"] },
   { to: "/inbox", label: "Approvals", roles: ["APPROVER", "FINANCE"] },
-  { to: "/claims", label: "Claims", roles: ["FINANCE", "ADMIN", "AUDITOR"] },
+  { to: "/claims", label: "Reports", roles: ["FINANCE", "ADMIN", "AUDITOR"] },
   { to: "/admin/categories", label: "Categories", roles: ["ADMIN"] },
   { to: "/admin/policies", label: "Policies", roles: ["ADMIN", "FINANCE", "AUDITOR"] },
   { to: "/admin/approvers", label: "Approvers", roles: ["ADMIN", "FINANCE", "AUDITOR"] },

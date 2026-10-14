@@ -1,7 +1,7 @@
-"""QuickBooks Online export adapter (ADR-017): an approved claim becomes a Journal Entry that
-debits the category's expense account and credits a configured liability account (for example
-"Expense Claims Payable"). That records what the company owes the employee; it is not a
-payment, and nothing here moves money.
+"""QuickBooks Online export adapter (ADR-017, ADR-019): an approved expense report becomes one
+Journal Entry that debits each expense's category account and credits the report total to a
+configured liability account (for example "Expense Claims Payable"). That records what the
+company owes the employee; it is not a payment, and nothing here moves money.
 
 Idempotency, twice over:
 - Every create sends a `requestid` derived from the claim's idempotency key, so Intuit itself
@@ -195,12 +195,22 @@ class QuickBooksExportAdapter:
         return ADAPTER_NAME
 
     def export_claim(self, claim: ApprovedExpenseClaim) -> ExportResult:
-        mapping = claim.category_external_mapping.get("quickbooks")
-        account_id = mapping.get("expense_account_id") if isinstance(mapping, Mapping) else None
-        if not isinstance(account_id, str) or not account_id:
-            raise ExportRejected("QBO_ACCOUNT_NOT_MAPPED")
-        amount = _amount(claim.amount.amount)
-        if self._currency() != claim.amount.currency:
+        debits: list[dict[str, Any]] = []
+        for line in claim.lines:
+            mapping = line.category_external_mapping.get("quickbooks")
+            account_id = mapping.get("expense_account_id") if isinstance(mapping, Mapping) else None
+            if not isinstance(account_id, str) or not account_id:
+                raise ExportRejected("QBO_ACCOUNT_NOT_MAPPED")
+            description = (
+                f"{line.transaction_date.isoformat()} | {line.merchant} | {line.business_purpose}"
+            )
+            debits.append(
+                _line(_amount(line.amount.amount), "Debit", account_id, description[:4000])
+            )
+        if not debits:
+            raise ExportRejected("QBO_EMPTY_REPORT")
+        total = _amount(claim.total.amount)
+        if self._currency() != claim.total.currency:
             raise ExportRejected("QBO_CURRENCY_MISMATCH")
 
         number = doc_number(claim.claim_id)
@@ -208,14 +218,14 @@ class QuickBooksExportAdapter:
         if existing is not None:
             return ExportResult(external_reference=existing)
 
-        description = f"{claim.merchant} | {claim.business_purpose}"[:4000]
         entry = {
-            "TxnDate": claim.transaction_date.isoformat(),
+            # Booked when approved: that's when the company owes the employee.
+            "TxnDate": claim.approved_at.date().isoformat(),
             "DocNumber": number,
             "PrivateNote": _note(claim),
             "Line": [
-                _line(amount, "Debit", account_id, description),
-                _line(amount, "Credit", self._credit_account_id, description),
+                *debits,
+                _line(total, "Credit", self._credit_account_id, claim.title[:4000]),
             ],
         }
         body = self._request(
@@ -323,9 +333,8 @@ def _line(amount: float, posting: str, account_id: str, description: str) -> dic
 
 
 def _note(claim: ApprovedExpenseClaim) -> str:
-    parts = [f"Expense claim {claim.claim_id}", f"Receipt {claim.receipt_sha256[:12]}"]
-    if claim.project_code:
-        parts.append(f"Project {claim.project_code}")
-    if claim.client_name:
-        parts.append(f"Client {claim.client_name}")
+    parts = [f"Expense report {claim.claim_id}", claim.title]
+    projects = sorted({line.project_code for line in claim.lines if line.project_code})
+    if projects:
+        parts.append("Projects " + ", ".join(projects))
     return " | ".join(parts)[:_NOTE_LIMIT]

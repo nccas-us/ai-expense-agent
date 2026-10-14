@@ -74,6 +74,14 @@ class TestCategories:
             listed = api_client.get(CATEGORIES, headers=who.headers)
             assert [c["code"] for c in listed.json()] == ["MEALS"]
 
+    def test_listed_by_code_with_other_last(self, api_client: TestClient) -> None:
+        for code in ("TRAVEL", "OTHER", "MEALS", "OFFICE"):
+            created_id(api_client, code)
+
+        listed = api_client.get(CATEGORIES, headers=EMPLOYEE_A.headers)
+
+        assert [c["code"] for c in listed.json()] == ["MEALS", "OFFICE", "TRAVEL", "OTHER"]
+
     def test_other_organizations_are_isolated(self, api_client: TestClient) -> None:
         category_id = created_id(api_client)
         assert api_client.get(CATEGORIES, headers=EMPLOYEE_B.headers).json() == []
