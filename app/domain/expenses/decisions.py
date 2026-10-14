@@ -42,6 +42,14 @@ class DecisionReason(StrEnum):
 _REJECT_REASONS = frozenset({DecisionReason.POLICY_FAIL, DecisionReason.DUPLICATE_RECEIPT})
 
 
+_RANK = {Decision.AUTO_PROCESS: 0, Decision.REVIEW: 1, Decision.REJECT_RECOMMENDATION: 2}
+
+
+def strictest(decisions: Sequence[Decision]) -> Decision:
+    """A report's decision: its most cautious expense decides (ADR-019)."""
+    return max(decisions, key=_RANK.__getitem__, default=Decision.REVIEW)
+
+
 @dataclass(frozen=True)
 class DecisionConfig:
     version: str

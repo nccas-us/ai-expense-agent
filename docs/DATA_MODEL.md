@@ -10,7 +10,7 @@
 - Soft deletion/retention strategy must be explicit for financial records.
 - Identifiers longer than 63 characters are truncated by PostgreSQL, so constraint and index names must stay under that.
 
-**Implementation status (Phase 6):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014); `approver_assignments`, `expense_claims`, `approval_requests`, `approval_actions` and `notification_outbox` in `0006` (ADR-015); `export_jobs` in `0007` (ADR-016). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
+**Implementation status (Phase 7):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014); `approver_assignments`, `expense_claims`, `approval_requests`, `approval_actions` and `notification_outbox` in `0006` (ADR-015); `export_jobs` in `0007` (ADR-016); `expense_claim_items` and the report columns in `0008` (ADR-019). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
 
 ## 2. Core Entities
 
@@ -249,21 +249,31 @@ Who approves an employee's claims (their manager), set by an admin (ADR-015). St
 - `updated_by_user_id`
 - `created_at`, `updated_at`
 
-### ExpenseClaim (implemented, migration 0006)
-The submitted expense: the draft's values copied at the latest submission. One per draft; a resubmission after a question updates it and increments `submission_number`. Each submission's own values stay reconstructable from the draft revision (`draft_version`) and its assessment.
+### ExpenseClaim — the expense report (implemented, migrations 0006, 0008)
+A report: title, how the employee is reimbursed, and one or more expenses (`ExpenseClaimItem`). Assembled as `DRAFT`, then submitted, approved and exported as a whole (ADR-019). A resubmission after a question increments `submission_number`.
 - `id`
 - `organization_id`
 - `employee_user_id`
-- `draft_id` (FK, **unique**), `receipt_id` (FK)
-- `status` (`PENDING_APPROVAL`, `NEEDS_INFO`, `APPROVED`, `REJECTED`, `EXPORT_PENDING`, `EXPORTED`, `EXPORT_FAILED`; migration 0007 added the export states)
-- `submission_number` (≥ 1)
-- `draft_version`, `assessment_id` (FK; was `decision_id`), `decision` (copied from the assessment)
-- `approval_plan_json` (e.g. `["MANAGER", "FINANCE"]`), `routing_config_version` (`approval-routing-v1`)
-- `merchant`, `transaction_date`, `amount` + `currency` (> 0), `category_id` (FK), `business_purpose`, `project_code`, `client_name`
-- `submitted_at`, `decided_at` (set on APPROVED/REJECTED)
+- `title`
+- `status` (`DRAFT`, `PENDING_APPROVAL`, `NEEDS_INFO`, `APPROVED`, `REJECTED`, `EXPORT_PENDING`, `EXPORTED`, `EXPORT_FAILED`)
+- `submission_number` (0 until first submitted)
+- `reimbursement_method` (`ZELLE`, `CHECK`), `zelle_account`, `check_payable_to`, `check_address_line1`, `check_address_line2`, `check_city`, `check_state`, `check_postal_code` (personal financial data: shown to the employee, finance and admin only; never audited or exported)
+- Set at submission: `currency`, `total_amount`, `decision` (the strictest item decision), `approval_plan_json`, `routing_config_version`, `submitted_at` (a check constraint requires them outside `DRAFT`)
+- `decided_at` (set on APPROVED/REJECTED)
 - `created_at`, `updated_at`
 
-The policy set is reached through the assessment. Indexes: `(organization_id, employee_user_id, created_at)`, `(organization_id, status, created_at)`.
+Migration 0008 moved the per-expense columns (`draft_id`, `receipt_id`, `draft_version`, `assessment_id`, `merchant`, `transaction_date`, `amount`, `category_id`, `business_purpose`, `project_code`, `client_name`) to the items, turning each existing claim into a one-expense report. Indexes: `(organization_id, employee_user_id, created_at)`, `(organization_id, status, created_at)`.
+
+### ExpenseClaimItem (implemented, migration 0008)
+One expense of a report.
+- `id`
+- `organization_id`
+- `claim_id` (FK), `draft_id` (FK, **unique**: an expense is in at most one report), `receipt_id` (FK)
+- `position`
+- Copied at submission: `draft_version`, `assessment_id` (FK), `decision`, `merchant`, `transaction_date`, `amount` + `currency`, `category_id` (FK), `business_purpose`, `project_code`, `client_name`
+- `created_at`
+
+Index: `(claim_id, position)`.
 
 ### ApprovalRequest (implemented, migration 0006)
 One step of one submission, opened one at a time.
@@ -272,7 +282,6 @@ One step of one submission, opened one at a time.
 - `claim_id` (FK), `submission_number`, `sequence` (from 1)
 - `level` (`MANAGER`, `FINANCE`)
 - `approver_user_id` **or** `approver_role` (`FINANCE` pool); exactly one is set
-- `assessment_id` (FK: the evidence the approver decides on)
 - `status` (`PENDING`, `APPROVED`, `REJECTED`, `INFO_REQUESTED`, `CANCELLED`; `CANCELLED` = moved to a new approver)
 - `completed_by_user_id`, `completed_at` (null exactly while `PENDING`)
 - `created_at`
@@ -396,7 +405,7 @@ Organization
               |-- ExpenseAssessments -- PolicyRuleResults (-> PolicyRules)
               |                      \- DuplicateFindings (-> earlier ExpenseDraft)
               |
-              +-- ExpenseClaim -- ApprovalRequests -- ApprovalActions
+              +-- ExpenseClaimItem -- ExpenseClaim (report) -- ApprovalRequests -- ApprovalActions
               |                 \- NotificationOutbox
                                   |
                                   +-- ExportJobs

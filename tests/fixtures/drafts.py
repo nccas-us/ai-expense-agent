@@ -217,6 +217,20 @@ class AssessmentHarness(Harness):
         return response
 
 
+ZELLE: dict[str, Any] = {"method": "ZELLE", "zelle_account": "alex@example.com"}
+CHECK: dict[str, Any] = {
+    "method": "CHECK",
+    "check_payable_to": "Alex Example",
+    "mailing_address": {
+        "line1": "1 Main St",
+        "line2": "Apt 2",
+        "city": "Springfield",
+        "state": "IL",
+        "postal_code": "62701",
+    },
+}
+
+
 class ClaimHarness(AssessmentHarness):
     categories: dict[str, uuid.UUID]
 
@@ -240,11 +254,48 @@ class ClaimHarness(AssessmentHarness):
         )
         return response
 
-    def submit(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
+    def report(
+        self,
+        title: str = "Client visit",
+        who: TestIdentity = EMPLOYEE_A,
+        reimbursement: dict[str, Any] | None = ZELLE,
+    ) -> str:
+        """A new DRAFT expense report; returns its ID."""
+        body: dict[str, Any] = {"title": title}
+        if reimbursement is not None:
+            body["reimbursement"] = reimbursement
+        response = self.client.post("/api/v1/claims", json=body, headers=who.headers)
+        assert response.status_code == 201, response.text
+        claim_id: str = response.json()["claim_id"]
+        return claim_id
+
+    def add(self, claim_id: str, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
         response: Response = self.client.post(
-            f"/api/v1/expense-drafts/{draft_id}/submit", headers=who.headers
+            f"/api/v1/claims/{claim_id}/items",
+            json={"draft_id": str(draft_id)},
+            headers=who.headers,
         )
         return response
+
+    def submit_report(self, claim_id: str, who: TestIdentity = EMPLOYEE_A) -> Response:
+        response: Response = self.client.post(
+            f"/api/v1/claims/{claim_id}/submit", headers=who.headers
+        )
+        return response
+
+    def submit(self, draft_id: uuid.UUID, who: TestIdentity = EMPLOYEE_A) -> Response:
+        """Submit the report holding `draft_id`, putting it in a new one-expense report first
+        if it is in none (the shape most tests need)."""
+        draft = self.client.get(f"/api/v1/expense-drafts/{draft_id}", headers=who.headers)
+        claim_id = draft.json().get("claim_id") if draft.status_code == 200 else None
+        if claim_id is None:
+            if draft.status_code != 200:
+                return draft
+            claim_id = self.report(who=who)
+            added = self.add(claim_id, draft_id, who)
+            if added.status_code != 200:
+                return added
+        return self.submit_report(claim_id, who)
 
     def submitted(
         self, category: str = "MEALS", who: TestIdentity = EMPLOYEE_A, **kw: Any

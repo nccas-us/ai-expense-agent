@@ -45,6 +45,7 @@ export interface Issue {
 }
 
 export type ClaimStatus =
+  | "DRAFT"
   | "PENDING_APPROVAL"
   | "NEEDS_INFO"
   | "APPROVED"
@@ -143,22 +144,53 @@ export interface ApprovalStep {
   actions: ApprovalAction[];
 }
 
-export interface Claim {
-  claim_id: string;
+export interface MailingAddress {
+  line1: string;
+  line2: string | null;
+  city: string;
+  state: string;
+  postal_code: string;
+}
+
+export interface Reimbursement {
+  method: "ZELLE" | "CHECK" | null;
+  zelle_account: string | null;
+  check_payable_to: string | null;
+  check_address: MailingAddress | null;
+  /** False for approvers and auditors: they see the method only. */
+  details_visible: boolean;
+}
+
+export interface ClaimItem {
   draft_id: string;
   receipt_id: string;
-  employee_user_id: string;
-  status: ClaimStatus;
-  submission_number: number;
-  merchant: string;
-  transaction_date: string;
-  amount: MoneyValue;
-  category_id: string;
-  business_purpose: string;
+  position: number;
+  merchant: string | null;
+  transaction_date: string | null;
+  amount: MoneyValue | null;
+  category_id: string | null;
+  business_purpose: string | null;
   project_code: string | null;
   client_name: string | null;
+  draft_status: "NEEDS_INFO" | "READY";
+  decision: string | null;
+  reason_codes: string[];
+  assessment_id: string | null;
+}
+
+/** An expense report (the API calls it a claim). */
+export interface Claim {
+  claim_id: string;
+  employee_user_id: string;
+  title: string;
+  status: ClaimStatus;
+  submission_number: number;
+  reimbursement: Reimbursement;
+  total: MoneyValue | null;
+  item_count: number;
+  decision: string | null;
   approval_plan: string[];
-  assessment: { decision: string; reason_codes: string[] } | null;
+  items: ClaimItem[];
   approvals: ApprovalStep[] | null;
   export: {
     export_job_id: string;
@@ -166,8 +198,9 @@ export interface Claim {
     external_reference: string | null;
     last_error_code: string | null;
   } | null;
-  submitted_at: string;
+  submitted_at: string | null;
   decided_at: string | null;
+  created_at: string;
 }
 
 export interface InboxItem {
@@ -176,10 +209,10 @@ export interface InboxItem {
   level: "MANAGER" | "FINANCE";
   requested_at: string;
   employee_user_id: string;
-  merchant: string;
-  transaction_date: string;
-  amount: MoneyValue;
-  decision: string;
+  title: string;
+  total: MoneyValue | null;
+  item_count: number;
+  decision: string | null;
 }
 
 export interface PolicySet {

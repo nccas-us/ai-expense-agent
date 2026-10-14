@@ -38,7 +38,8 @@ from tests.conftest import (
     FINANCE_A,
     TestIdentity,
 )
-from tests.fixtures.drafts import ClaimHarness, FakeClock
+from tests.fixtures.ai import valid_output
+from tests.fixtures.drafts import CHECK, ZELLE, ClaimHarness, FakeClock
 
 pytestmark = pytest.mark.postgres
 
@@ -75,7 +76,7 @@ def error_code(response: Response) -> str:
 
 
 class TestSubmit:
-    def test_submission_creates_a_pending_claim(self, h: ClaimHarness) -> None:
+    def test_submission_creates_a_pending_report(self, h: ClaimHarness) -> None:
         h.policy(NO_GIFTS)
         draft_id = h.ready_draft(h.categories["MEALS"])
 
@@ -88,24 +89,33 @@ class TestSubmit:
             1,
             ["MANAGER"],
         )
-        assert (claim["merchant"], claim["amount"], claim["business_purpose"]) == (
+        assert (claim["title"], claim["total"], claim["item_count"]) == (
+            "Client visit",
+            {"amount": "48.27", "currency": "USD"},
+            1,
+        )
+        [item] = claim["items"]
+        assert (item["merchant"], item["amount"], item["business_purpose"], item["decision"]) == (
             "Acme Bistro",
             {"amount": "48.27", "currency": "USD"},
             "Client lunch",
+            "AUTO_PROCESS",
         )
-        assert claim["assessment"]["decision"] == "AUTO_PROCESS"
+        assert item["assessment_id"] is not None
+        assert claim["decision"] == "AUTO_PROCESS"
         step = pending(claim)
         assert (step["level"], step["approver_user_id"], step["sequence"]) == (
             "MANAGER",
             str(APPROVER_ONLY_A.identity.user_id),
             1,
         )
-        assert step["assessment_id"] == claim["assessment"]["assessment_id"]
         draft = h.draft(draft_id)
         assert (draft["claim_id"], draft["claim_status"]) == (claim["claim_id"], "PENDING_APPROVAL")
         assert sorted(e.action for e in h.claim_events(claim["claim_id"])) == [
             "APPROVAL_REQUESTED",
             "EXPENSE_CLAIM_SUBMITTED",
+            "EXPENSE_REPORT_CREATED",
+            "EXPENSE_REPORT_ITEM_ADDED",
         ]
         [note] = h.outbox()
         assert (note.event_type, note.recipient_user_id, note.status) == (
@@ -126,31 +136,60 @@ class TestSubmit:
             1,
         )
 
-    def test_incomplete_draft_cannot_be_submitted(self, h: ClaimHarness) -> None:
-        draft_id = h.extract()
-        response = h.submit(draft_id)
+    def test_every_expense_must_be_ready(self, h: ClaimHarness) -> None:
+        ready = h.ready_draft(h.categories["MEALS"])
+        incomplete = h.extract()
+        claim_id = h.report()
+        h.add(claim_id, ready)
+        h.add(claim_id, incomplete)
+        response = h.submit_report(claim_id)
         assert (response.status_code, error_code(response)) == (422, "DRAFT_NOT_READY")
-        assert response.json()["error"]["details"]["issue_codes"] == ["MISSING_REQUIRED_FIELD"]
-        assert h.count(ExpenseClaim) == 0
+        assert response.json()["error"]["details"]["draft_ids"] == [str(incomplete)]
+        assert h.claim(claim_id).json()["status"] == "DRAFT"
+        assert h.count(ExpenseAssessment) == 0
 
-    def test_unroutable_claim_is_refused_and_nothing_is_written(self, h: ClaimHarness) -> None:
+    def test_empty_report_cannot_be_submitted(self, h: ClaimHarness) -> None:
+        response = h.submit_report(h.report())
+        assert (response.status_code, error_code(response)) == (422, "REPORT_EMPTY")
+
+    def test_reimbursement_is_required(self, h: ClaimHarness) -> None:
+        claim_id = h.report(reimbursement=None)
+        h.add(claim_id, h.ready_draft(h.categories["MEALS"]))
+        response = h.submit_report(claim_id)
+        assert (response.status_code, error_code(response)) == (422, "REIMBURSEMENT_REQUIRED")
+
+    def test_one_currency_per_report(self, h: ClaimHarness) -> None:
+        claim_id = h.report()
+        h.add(claim_id, h.ready_draft(h.categories["MEALS"]))
+        euros = valid_output(total={"amount": "30.00", "currency": "EUR"}, tax=None, tip=None)
+        h.add(claim_id, h.ready_draft(h.categories["MEALS"], output=euros))
+        response = h.submit_report(claim_id)
+        assert (response.status_code, error_code(response)) == (422, "REPORT_CURRENCY_MIXED")
+        assert response.json()["error"]["details"]["currencies"] == ["EUR", "USD"]
+
+    def test_unroutable_report_is_refused_and_nothing_is_assessed(self, h: ClaimHarness) -> None:
         draft_id = h.ready_draft(h.categories["MEALS"], EMPLOYEE_A2)
         response = h.submit(draft_id, EMPLOYEE_A2)
         assert (response.status_code, error_code(response)) == (422, "APPROVER_NOT_CONFIGURED")
-        assert (h.count(ExpenseClaim), h.count(ExpenseAssessment)) == (0, 0)
+        assert h.count(ExpenseAssessment) == 0
 
     def test_only_the_owner_submits(self, h: ClaimHarness) -> None:
-        draft_id = h.ready_draft(h.categories["MEALS"])
-        assert h.submit(draft_id, FINANCE_A).status_code == 403
-        assert h.submit(draft_id, EMPLOYEE_A2).status_code == 404
-        assert h.submit(draft_id, EMPLOYEE_B).status_code == 404
+        claim_id = h.report()
+        h.add(claim_id, h.ready_draft(h.categories["MEALS"]))
+        assert h.submit_report(claim_id, FINANCE_A).status_code == 403
+        assert h.submit_report(claim_id, EMPLOYEE_A2).status_code == 404
+        assert h.submit_report(claim_id, EMPLOYEE_B).status_code == 404
 
-    def test_submitted_draft_is_locked(self, h: ClaimHarness) -> None:
+    def test_submitted_expenses_are_locked(self, h: ClaimHarness) -> None:
         draft_id = h.ready_draft(h.categories["MEALS"])
         claim_id = h.submit(draft_id).json()["claim_id"]
         response = h.patch(draft_id, {"business_purpose": "Changed after submitting"})
         assert (response.status_code, error_code(response)) == (409, "DRAFT_LOCKED")
         assert response.json()["error"]["details"]["claim_id"] == claim_id
+        retitle = h.client.patch(
+            f"/api/v1/claims/{claim_id}", json={"title": "New"}, headers=EMPLOYEE_A.headers
+        )
+        assert (retitle.status_code, error_code(retitle)) == (409, "REPORT_LOCKED")
 
     @pytest.mark.parametrize(
         ("rule", "category"), [(NO_GIFTS, "GIFTS"), (FINANCE_OVER_40, "MEALS")]
@@ -163,6 +202,206 @@ class TestSubmit:
         assert claim["approval_plan"] == ["MANAGER", "FINANCE"]
         # Steps open one at a time: finance only sees it after the manager approves.
         assert [step["level"] for step in claim["approvals"]] == ["MANAGER"]
+
+
+class TestReports:
+    def test_a_report_holds_several_expenses_and_routes_on_the_strictest(
+        self, h: ClaimHarness
+    ) -> None:
+        h.policy(NO_GIFTS)
+        claim_id = h.report("October trip")
+        meal = h.ready_draft(h.categories["MEALS"])
+        gift = h.ready_draft(
+            h.categories["GIFTS"],
+            output=valid_output(total={"amount": "20.00", "currency": "USD"}, tax=None, tip=None),
+        )
+        for draft_id in (meal, gift):
+            assert h.add(claim_id, draft_id).status_code == 200
+
+        claim = h.submit_report(claim_id).json()
+
+        assert claim["total"] == {"amount": "68.27", "currency": "USD"}
+        assert [(i["draft_id"], i["decision"]) for i in claim["items"]] == [
+            (str(meal), "AUTO_PROCESS"),
+            (str(gift), "REJECT_RECOMMENDATION"),
+        ]
+        # One disallowed expense makes the whole report a rejection recommendation, which
+        # always reaches finance.
+        assert (claim["decision"], claim["approval_plan"]) == (
+            "REJECT_RECOMMENDATION",
+            ["MANAGER", "FINANCE"],
+        )
+        assert h.count(ExpenseAssessment) == 2
+
+    def test_assembling(self, h: ClaimHarness) -> None:
+        claim_id = h.report()
+        first = h.ready_draft(h.categories["MEALS"])
+        second = h.extract()
+        h.add(claim_id, first)
+        assert h.add(claim_id, first).status_code == 200  # idempotent
+        h.add(claim_id, second)
+        body = h.claim(claim_id).json()
+        assert [i["draft_id"] for i in body["items"]] == [str(first), str(second)]
+        assert [i["draft_status"] for i in body["items"]] == ["READY", "NEEDS_INFO"]
+        assert body["total"] == {"amount": "96.54", "currency": "USD"}
+        assert h.draft(second)["claim_id"] == claim_id
+
+        removed = h.client.delete(
+            f"/api/v1/claims/{claim_id}/items/{second}", headers=EMPLOYEE_A.headers
+        )
+        assert [i["draft_id"] for i in removed.json()["items"]] == [str(first)]
+        assert h.draft(second)["claim_id"] is None
+
+    def test_an_expense_is_in_one_report_at_most(self, h: ClaimHarness) -> None:
+        draft_id = h.ready_draft(h.categories["MEALS"])
+        first = h.report()
+        h.add(first, draft_id)
+        response = h.add(h.report(), draft_id)
+        assert (response.status_code, error_code(response)) == (409, "DRAFT_IN_ANOTHER_REPORT")
+        assert response.json()["error"]["details"] == {"claim_id": first}
+
+    def test_only_your_own_expenses(self, h: ClaimHarness) -> None:
+        theirs = h.ready_draft(h.categories["MEALS"], EMPLOYEE_A2)
+        response = h.add(h.report(), theirs)
+        assert response.status_code == 404
+
+    def test_draft_reports_can_be_deleted_submitted_ones_cannot(self, h: ClaimHarness) -> None:
+        draft_id = h.ready_draft(h.categories["MEALS"])
+        claim_id = h.report()
+        h.add(claim_id, draft_id)
+        url = f"/api/v1/claims/{claim_id}"
+        assert h.client.delete(url, headers=FINANCE_A.headers).status_code == 403
+        assert h.client.delete(url, headers=EMPLOYEE_A.headers).status_code == 204
+        assert h.claim(claim_id).status_code == 404
+        assert h.draft(draft_id)["claim_id"] is None  # the expense is free again
+        submitted = h.submit(draft_id).json()["claim_id"]
+        response = h.client.delete(f"/api/v1/claims/{submitted}", headers=EMPLOYEE_A.headers)
+        assert (response.status_code, error_code(response)) == (409, "REPORT_LOCKED")
+
+    def test_only_employees_create_reports(self, h: ClaimHarness) -> None:
+        for who in (ADMIN_A, APPROVER_ONLY_A, AUDITOR_A):
+            response = h.client.post("/api/v1/claims", json={"title": "x"}, headers=who.headers)
+            assert response.status_code == 403
+
+    def test_question_lets_the_employee_change_the_report(self, h: ClaimHarness) -> None:
+        claim = h.submitted()
+        claim_id = claim["claim_id"]
+        h.act(pending(claim)["approval_request_id"], "request-info", APPROVER_ONLY_A)
+
+        extra = h.ready_draft(h.categories["MEALS"], output=valid_output(receipt_number="R-2"))
+        assert h.add(claim_id, extra).status_code == 200
+        retitled = h.client.patch(
+            f"/api/v1/claims/{claim_id}",
+            json={"title": "Client visit (with taxi)"},
+            headers=EMPLOYEE_A.headers,
+        )
+        assert retitled.status_code == 200
+        resubmitted = h.submit_report(claim_id).json()
+        assert (
+            resubmitted["status"],
+            resubmitted["submission_number"],
+            resubmitted["item_count"],
+        ) == (
+            "PENDING_APPROVAL",
+            2,
+            2,
+        )
+        assert resubmitted["title"] == "Client visit (with taxi)"
+
+
+class TestReimbursement:
+    def test_zelle_is_normalized(self, h: ClaimHarness) -> None:
+        for raw, stored in (
+            ("Alex@Example.COM ", "alex@example.com"),
+            ("(415) 555-0134", "+14155550134"),
+        ):
+            response = h.client.post(
+                "/api/v1/claims",
+                json={"title": "t", "reimbursement": {"method": "ZELLE", "zelle_account": raw}},
+                headers=EMPLOYEE_A.headers,
+            )
+            assert response.status_code == 201, response.text
+            assert response.json()["reimbursement"]["zelle_account"] == stored
+
+    def test_check_needs_payee_and_a_us_address(self, h: ClaimHarness) -> None:
+        claim_id = h.report(reimbursement=CHECK)
+        body = h.claim(claim_id).json()["reimbursement"]
+        assert (body["method"], body["check_payable_to"], body["check_address"]) == (
+            "CHECK",
+            "Alex Example",
+            {
+                "line1": "1 Main St",
+                "line2": "Apt 2",
+                "city": "Springfield",
+                "state": "IL",
+                "postal_code": "62701",
+            },
+        )
+        # Switching methods drops the other method's details.
+        switched = h.client.patch(
+            f"/api/v1/claims/{claim_id}", json={"reimbursement": ZELLE}, headers=EMPLOYEE_A.headers
+        ).json()["reimbursement"]
+        assert (switched["method"], switched["check_address"]) == ("ZELLE", None)
+
+    @pytest.mark.parametrize(
+        ("reimbursement", "field"),
+        [
+            ({"method": "ZELLE"}, "zelle_account"),
+            ({"method": "ZELLE", "zelle_account": "not an email"}, "zelle_account"),
+            ({"method": "ZELLE", "zelle_account": "123"}, "zelle_account"),
+            ({**CHECK, "check_payable_to": " "}, "check_payable_to"),
+            ({**CHECK, "mailing_address": {**CHECK["mailing_address"], "state": "XX"}}, "state"),
+            (
+                {**CHECK, "mailing_address": {**CHECK["mailing_address"], "postal_code": "1234"}},
+                "postal_code",
+            ),
+            ({"method": "CHECK", "check_payable_to": "Alex"}, "state"),
+        ],
+    )
+    def test_invalid_details_point_at_the_field_without_echoing_it(
+        self, h: ClaimHarness, reimbursement: dict[str, Any], field: str
+    ) -> None:
+        response = h.client.post(
+            "/api/v1/claims",
+            json={"title": "t", "reimbursement": reimbursement},
+            headers=EMPLOYEE_A.headers,
+        )
+        assert (response.status_code, error_code(response)) == (422, "VALIDATION_ERROR")
+        assert response.json()["error"]["details"] == {"field": field}
+        assert "not an email" not in response.text
+
+    def test_details_are_for_the_employee_finance_and_admin_only(self, h: ClaimHarness) -> None:
+        claim_id = h.report(reimbursement=CHECK)
+        h.add(claim_id, h.ready_draft(h.categories["MEALS"]))
+        h.submit_report(claim_id)
+        for who in (EMPLOYEE_A, FINANCE_A, ADMIN_A):
+            body = h.claim(claim_id, who).json()["reimbursement"]
+            assert (body["details_visible"], body["check_payable_to"]) == (True, "Alex Example")
+        for who in (APPROVER_ONLY_A, AUDITOR_A):
+            body = h.claim(claim_id, who).json()["reimbursement"]
+            assert body == {
+                "method": "CHECK",
+                "zelle_account": None,
+                "check_payable_to": None,
+                "check_address": None,
+                "details_visible": False,
+            }
+
+    def test_details_never_reach_audit_or_notifications(
+        self, h: ClaimHarness, db_engine: Engine
+    ) -> None:
+        claim_id = h.report(reimbursement=CHECK)
+        h.client.patch(
+            f"/api/v1/claims/{claim_id}", json={"reimbursement": ZELLE}, headers=EMPLOYEE_A.headers
+        )
+        h.add(claim_id, h.ready_draft(h.categories["MEALS"]))
+        h.submit_report(claim_id)
+        with db_engine.connect() as connection:
+            audit = str(connection.execute(text("SELECT metadata_json FROM audit_events")).all())
+            outbox = str(connection.execute(text("SELECT * FROM notification_outbox")).all())
+        for secret in ("alex@example.com", "Alex Example", "1 Main St", "62701"):
+            assert secret not in audit
+            assert secret not in outbox
 
 
 class TestApprove:
@@ -197,6 +436,8 @@ class TestApprove:
             "APPROVAL_REQUESTED",
             "EXPENSE_CLAIM_APPROVED",
             "EXPENSE_CLAIM_SUBMITTED",
+            "EXPENSE_REPORT_CREATED",
+            "EXPENSE_REPORT_ITEM_ADDED",
         ]
 
     def test_two_step_approval_goes_through_the_finance_pool(self, h: ClaimHarness) -> None:
@@ -290,12 +531,13 @@ class TestRejectAndRequestInfo:
         assert body["approvals"][0]["actions"][0]["reason_code"] == "NOT_BUSINESS_RELATED"
         assert h.outbox()[-1].event_type == "CLAIM_REJECTED"
         # Final: resubmitting returns the rejected claim; the draft stays locked.
-        assert h.submit(uuid.UUID(body["draft_id"])).json()["status"] == "REJECTED"
-        assert h.patch(uuid.UUID(body["draft_id"]), {"project_code": "X"}).status_code == 409
+        draft_id = uuid.UUID(body["items"][0]["draft_id"])
+        assert h.submit(draft_id).json()["status"] == "REJECTED"
+        assert h.patch(draft_id, {"project_code": "X"}).status_code == 409
 
     def test_question_reopens_the_draft_until_resubmitted(self, h: ClaimHarness) -> None:
         claim = h.submitted()
-        draft_id = uuid.UUID(claim["draft_id"])
+        draft_id = uuid.UUID(claim["items"][0]["draft_id"])
         body = h.act(pending(claim)["approval_request_id"], "request-info", APPROVER_ONLY_A).json()
         assert body["status"] == "NEEDS_INFO"
         question = body["approvals"][0]["actions"][0]
@@ -311,8 +553,8 @@ class TestRejectAndRequestInfo:
         assert response.status_code == 201
         resubmitted = response.json()
         assert (resubmitted["status"], resubmitted["submission_number"]) == ("PENDING_APPROVAL", 2)
-        assert resubmitted["client_name"] == "Globex"
-        assert resubmitted["assessment"]["assessment_id"] != claim["assessment"]["assessment_id"]
+        assert resubmitted["items"][0]["client_name"] == "Globex"
+        assert resubmitted["items"][0]["assessment_id"] != claim["items"][0]["assessment_id"]
         assert [(s["submission_number"], s["status"]) for s in resubmitted["approvals"]] == [
             (1, "INFO_REQUESTED"),
             (2, "PENDING"),
@@ -408,9 +650,9 @@ class TestClaimReads:
     def test_approver_sees_the_evidence(self, h: ClaimHarness) -> None:
         h.policy(NO_GIFTS)
         claim = h.submitted("GIFTS")
-        url = f"/api/v1/claims/{claim['claim_id']}/assessment"
+        url = f"/api/v1/claims/{claim['claim_id']}/items/{claim['items'][0]['draft_id']}/assessment"
         body = h.client.get(url, headers=APPROVER_ONLY_A.headers).json()
-        assert body["assessment_id"] == claim["assessment"]["assessment_id"]
+        assert body["assessment_id"] == claim["items"][0]["assessment_id"]
         assert body["decision"] == "REJECT_RECOMMENDATION"
         assert body["policy"]["results"][0]["reason_code"] == "CATEGORY_DISALLOWED"
         assert h.client.get(url, headers=APPROVER_A2.headers).status_code == 404
@@ -439,7 +681,8 @@ class TestClaimReads:
         assert forbidden.status_code == 403
         assert ids(EMPLOYEE_B) == []
         listed = h.client.get("/api/v1/claims", headers=EMPLOYEE_A.headers).json()[0]
-        assert (listed["approvals"], listed["assessment"]) == (None, None)
+        assert (listed["approvals"], listed["export"]) == (None, None)
+        assert listed["items"][0]["merchant"] == "Acme Bistro"
 
     def test_audit_history_reconstructs_the_claim(self, h: ClaimHarness) -> None:
         claim = h.submitted()

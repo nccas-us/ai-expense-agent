@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 
 from app.persistence.models import ExpenseCategory, MerchantCategoryMapping
 
+FALLBACK_CATEGORY_CODE = "OTHER"
+
 
 class ExpenseCategoryRepository:
     """Categories and merchant mappings. Every query takes organization_id."""
@@ -38,7 +40,8 @@ class ExpenseCategoryRepository:
         query = select(ExpenseCategory).where(ExpenseCategory.organization_id == organization_id)
         if active_only:
             query = query.where(ExpenseCategory.active.is_(True))
-        query = query.order_by(ExpenseCategory.code)
+        # The catch-all goes last, so pickers and the classifier see the specific ones first.
+        query = query.order_by(ExpenseCategory.code == FALLBACK_CATEGORY_CODE, ExpenseCategory.code)
         if limit is not None:
             query = query.limit(limit)
         return self._session.scalars(query).all()

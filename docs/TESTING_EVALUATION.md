@@ -19,7 +19,7 @@ High coverage for:
 
 ### Web UI Tests (ADR-018)
 - `web/src/test/*.test.tsx` (Vitest + Testing Library, `fetch` mocked; `npm test`, in CI): the API client's error handling, sign-in and role navigation, draft editing (only changed fields sent, confirm-as-is, read-only after submission, field provenance and confidence), the review screen (evidence, edit highlighting, actions only for the step's assignee, approval call), and the policy editor's error display.
-- `web/e2e/workflow.spec.ts` (Playwright, `npm run e2e`, opt-in): the whole flow in a real browser against a running stack with `AI_PROVIDER=mock`, covering admin configuration, upload, draft completion, policy check, submission, manager then finance approval, and mock export. Passed on 2026-10-14. It writes sample data to the configured development database.
+- `web/e2e/workflow.spec.ts` (Playwright, `npm run e2e`, opt-in): the whole flow in a real browser against a running stack with `AI_PROVIDER=mock`, on a desktop viewport and on a Pixel 7 phone profile (ADR-019). It covers admin configuration, two receipts in one expense report (one uploaded straight into the report), Zelle reimbursement, submission of the whole report, approver review with payment details hidden, manager then finance approval, and mock export. Passed on 2026-10-14. It writes sample data to the configured development database.
 
 ### Integration Tests
 - FastAPI routes + test database.

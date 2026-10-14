@@ -1,21 +1,27 @@
-"""Expense claims and human approval (Phase 5, ADR-015).
+"""Expense reports and human approval (Phase 5, ADR-015, ADR-019).
 
-Submission turns a READY draft into a claim: it runs a fresh assessment, copies the draft's
-values and opens the first approval step, all in one transaction. Approvers act on one step at
-a time; the claim is APPROVED when the last step approves, REJECTED by any rejection, and back
-to NEEDS_INFO (draft editable) when an approver asks a question. Every action is an immutable
-`approval_actions` row plus audit events, and notifications go through the outbox.
+An expense report (an `expense_claims` row) has a title, how the employee is reimbursed, and
+one or more expenses (drafts, each with its receipt). The employee assembles it as DRAFT and
+submits the whole report: submission requires every expense READY, one currency and complete
+reimbursement details; it assesses every expense again, copies their values onto the items,
+routes on the strictest outcome and opens the first approval step, all in one transaction.
+Approvers decide on the whole report: APPROVED when the last step approves, REJECTED by any
+rejection, NEEDS_INFO (report and expenses editable again) when an approver asks a question.
+Every action is an immutable `approval_actions` row plus audit events, and notifications go
+through the outbox.
 
-Lock order: draft, then approver assignment, then claim, then approval request. Keep it, or
-submission, approval and reassignment can deadlock. Submission locks the assignment so a
-concurrent reassignment either sees the new claim (and moves its step) or waits for it.
+Lock order: approver assignment, report (claim), drafts (by ID), approval request, export
+job. Keep it, or submission, editing, approval and reassignment can deadlock. Submission
+locks the assignment so a concurrent reassignment either sees the submitted report (and moves
+its step) or waits for it.
 """
 
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Any
+from decimal import Decimal
+from typing import Any, Final
 
 from sqlalchemy.orm import Session
 
@@ -34,13 +40,19 @@ from app.domain.audit.events import ActorType, AuditAction, EntityType
 from app.domain.errors import (
     ApproverNotConfigured,
     AuthorizationError,
+    DraftInAnotherReport,
     DraftNotReady,
     InvalidStateTransition,
     NotFound,
+    ReimbursementRequired,
+    ReportCurrencyMixed,
+    ReportEmpty,
+    ReportLocked,
 )
-from app.domain.expenses.claims import ClaimStatus, can_transition
-from app.domain.expenses.decisions import Decision, DecisionReason
+from app.domain.expenses.claims import ClaimStatus, can_transition, report_editable
+from app.domain.expenses.decisions import Decision, DecisionReason, strictest
 from app.domain.expenses.drafts import DraftStatus
+from app.domain.expenses.reimbursement import Reimbursement, ReimbursementMethod
 from app.domain.policies.rules import ApprovalLevel
 from app.persistence.db import utcnow
 from app.persistence.models import (
@@ -48,6 +60,7 @@ from app.persistence.models import (
     ApprovalRequest,
     AuditEvent,
     ExpenseClaim,
+    ExpenseClaimItem,
     ExpenseDraft,
     NotificationOutbox,
 )
@@ -58,16 +71,25 @@ from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
 from app.persistence.repositories.export_jobs import ExportJobRepository
 from app.security.authorization import (
     can_act_on_approval,
-    can_submit_expense_draft,
+    can_create_expense_report,
+    can_edit_expense_report,
     can_view_claim,
     can_view_claim_audit,
     can_view_claims_org_wide,
-    can_view_expense_draft,
+    can_view_reimbursement_details,
 )
 from app.security.principal import Principal, Role
 from app.services.expense_assessments import AssessmentView, ExpenseAssessmentService
 
 MAX_PAGE_SIZE = 100
+MAX_ITEMS_PER_REPORT = 100
+
+
+class _Unset:
+    pass
+
+
+UNSET: Final = _Unset()
 
 
 @dataclass(frozen=True)
@@ -88,20 +110,10 @@ class ApprovalRequestView:
     approver_user_id: uuid.UUID | None
     approver_role: str | None
     status: ApprovalRequestStatus
-    assessment_id: uuid.UUID
     completed_by_user_id: uuid.UUID | None
     completed_at: datetime | None
     created_at: datetime
     actions: list[ApprovalActionView]
-
-
-@dataclass(frozen=True)
-class ClaimAssessmentView:
-    assessment_id: uuid.UUID
-    decision: Decision
-    reason_codes: list[DecisionReason]
-    required_approvals: list[ApprovalLevel]
-    policy_set_id: uuid.UUID | None
 
 
 @dataclass(frozen=True)
@@ -114,28 +126,62 @@ class ClaimExportView:
 
 
 @dataclass(frozen=True)
-class ClaimView:
-    claim_id: uuid.UUID
+class AddressView:
+    line1: str
+    line2: str | None
+    city: str
+    state: str
+    postal_code: str
+
+
+@dataclass(frozen=True)
+class ReimbursementView:
+    method: ReimbursementMethod | None
+    # Null for callers who may not see the details (approvers, auditors): they see the method.
+    zelle_account: str | None
+    check_payable_to: str | None
+    check_address: AddressView | None
+    details_visible: bool
+
+
+@dataclass(frozen=True)
+class ClaimItemView:
     draft_id: uuid.UUID
     receipt_id: uuid.UUID
-    employee_user_id: uuid.UUID
-    status: ClaimStatus
-    submission_number: int
-    draft_version: int
-    merchant: str
-    transaction_date: date
-    amount: dict[str, str]
-    category_id: uuid.UUID
-    business_purpose: str
+    position: int
+    merchant: str | None
+    transaction_date: date | None
+    amount: dict[str, str] | None
+    category_id: uuid.UUID | None
+    business_purpose: str | None
     project_code: str | None
     client_name: str | None
+    # The draft's current status (NEEDS_INFO / READY), for assembling the report.
+    draft_status: DraftStatus
+    # From the latest submission's assessment of this expense.
+    decision: Decision | None
+    reason_codes: list[DecisionReason]
+    assessment_id: uuid.UUID | None
+
+
+@dataclass(frozen=True)
+class ClaimView:
+    claim_id: uuid.UUID
+    employee_user_id: uuid.UUID
+    title: str
+    status: ClaimStatus
+    submission_number: int
+    reimbursement: ReimbursementView
+    total: dict[str, str] | None
+    item_count: int
+    decision: Decision | None
     approval_plan: list[ApprovalLevel]
-    routing_config_version: str
-    assessment: ClaimAssessmentView | None
-    # Only on single-claim reads.
+    routing_config_version: str | None
+    items: list[ClaimItemView]
+    # Only on single-report reads.
     approvals: list[ApprovalRequestView] | None
     export: ClaimExportView | None
-    submitted_at: datetime
+    submitted_at: datetime | None
     decided_at: datetime | None
     created_at: datetime
     updated_at: datetime
@@ -150,11 +196,10 @@ class InboxItemView:
     sequence: int
     requested_at: datetime
     employee_user_id: uuid.UUID
-    merchant: str
-    transaction_date: date
-    amount: dict[str, str]
-    category_id: uuid.UUID
-    decision: Decision
+    title: str
+    total: dict[str, str] | None
+    item_count: int
+    decision: Decision | None
 
 
 @dataclass(frozen=True)
@@ -170,8 +215,10 @@ class AuditEventView:
     created_at: datetime
 
 
-def _money(claim: ExpenseClaim) -> dict[str, str]:
-    return {"amount": str(claim.amount), "currency": claim.currency}
+def _money(amount: Decimal | None, currency: str | None) -> dict[str, str] | None:
+    if amount is None or currency is None:
+        return None
+    return {"amount": str(amount), "currency": currency}
 
 
 def _required(value: Any, name: str) -> Any:
@@ -213,7 +260,6 @@ class ClaimWorkflow:
             level=level.value,
             approver_user_id=None if role else approver_user_id,
             approver_role=role,
-            assessment_id=claim.assessment_id,
             status=ApprovalRequestStatus.PENDING.value,
         )
         self._claims.add_request(request)
@@ -277,7 +323,7 @@ class ClaimWorkflow:
         request_id: str | None,
         metadata: dict[str, Any],
     ) -> None:
-        # IDs, codes and versions only: no amounts, merchant names or comments.
+        # IDs, codes and versions only: no amounts, merchants, comments or payment details.
         self._audit.append(
             AuditEvent(
                 id=uuid.uuid4(),
@@ -297,10 +343,35 @@ def transition(claim: ExpenseClaim, target: ClaimStatus) -> None:
     current = ClaimStatus(claim.status)
     if not can_transition(current, target):
         raise InvalidStateTransition(
-            f"Claim cannot move from {current.value} to {target.value}.",
+            f"Report cannot move from {current.value} to {target.value}.",
             details={"status": current.value},
         )
     claim.status = target.value
+
+
+def _set_reimbursement(claim: ExpenseClaim, value: Reimbursement | None) -> None:
+    address = value.check_address if value else None
+    claim.reimbursement_method = value.method.value if value else None
+    claim.zelle_account = value.zelle_account if value else None
+    claim.check_payable_to = value.check_payable_to if value else None
+    claim.check_address_line1 = address.line1 if address else None
+    claim.check_address_line2 = address.line2 if address else None
+    claim.check_city = address.city if address else None
+    claim.check_state = address.state if address else None
+    claim.check_postal_code = address.postal_code if address else None
+
+
+def _reimbursement_fields(claim: ExpenseClaim) -> tuple[object, ...]:
+    return (
+        claim.reimbursement_method,
+        claim.zelle_account,
+        claim.check_payable_to,
+        claim.check_address_line1,
+        claim.check_address_line2,
+        claim.check_city,
+        claim.check_state,
+        claim.check_postal_code,
+    )
 
 
 class ExpenseClaimService:
@@ -315,62 +386,227 @@ class ExpenseClaimService:
         self._assessments = ExpenseAssessmentService(session)
         self._workflow = ClaimWorkflow(session)
 
+    # --- assembling -------------------------------------------------------------------------
+
+    def create(
+        self,
+        principal: Principal,
+        *,
+        title: str,
+        reimbursement: Reimbursement | None,
+        request_id: str | None,
+    ) -> ClaimView:
+        if not can_create_expense_report(principal):
+            raise AuthorizationError("Only employees create expense reports.")
+        claim = ExpenseClaim(
+            id=uuid.uuid4(),
+            organization_id=principal.organization_id,
+            employee_user_id=principal.user_id,
+            title=title,
+            status=ClaimStatus.DRAFT.value,
+            submission_number=0,
+        )
+        _set_reimbursement(claim, reimbursement)
+        self._claims.add(claim)
+        self._session.flush()
+        self._workflow.audit(
+            claim,
+            AuditAction.EXPENSE_REPORT_CREATED,
+            principal,
+            request_id,
+            {"reimbursement_method": claim.reimbursement_method},
+        )
+        self._session.commit()
+        return self._view(principal, claim)
+
+    def update(
+        self,
+        principal: Principal,
+        claim_id: uuid.UUID,
+        *,
+        title: str | _Unset = UNSET,
+        reimbursement: Reimbursement | _Unset | None = UNSET,
+        request_id: str | None,
+    ) -> ClaimView:
+        claim = self._editable(principal, claim_id)
+        changed: list[str] = []
+        if not isinstance(title, _Unset) and title != claim.title:
+            claim.title = title
+            changed.append("title")
+        if not isinstance(reimbursement, _Unset):
+            before = _reimbursement_fields(claim)
+            _set_reimbursement(claim, reimbursement)
+            if _reimbursement_fields(claim) != before:
+                changed.append("reimbursement")
+        if changed:
+            self._workflow.audit(
+                claim,
+                AuditAction.EXPENSE_REPORT_UPDATED,
+                principal,
+                request_id,
+                # Field names and the method only; never the account or address.
+                {"changed_fields": changed, "reimbursement_method": claim.reimbursement_method},
+            )
+            self._session.commit()
+        return self._view(principal, claim)
+
+    def delete(self, principal: Principal, claim_id: uuid.UUID, *, request_id: str | None) -> None:
+        """Only a report that was never submitted; its expenses become unassigned again."""
+        claim = self._editable(principal, claim_id)
+        if claim.status != ClaimStatus.DRAFT.value:
+            raise ReportLocked("A submitted report can't be deleted.", details=self._lock(claim))
+        for item in self._claims.items(claim.organization_id, claim.id):
+            self._claims.delete_item(item)
+        self._workflow.audit(claim, AuditAction.EXPENSE_REPORT_DELETED, principal, request_id, {})
+        self._session.flush()
+        self._claims.delete(claim)
+        self._session.commit()
+
+    def add_item(
+        self,
+        principal: Principal,
+        claim_id: uuid.UUID,
+        draft_id: uuid.UUID,
+        *,
+        request_id: str | None,
+    ) -> ClaimView:
+        claim = self._editable(principal, claim_id)
+        org = claim.organization_id
+        draft = self._drafts.get(org, draft_id, for_update=True)
+        if draft is None or draft.employee_user_id != claim.employee_user_id:
+            raise NotFound("Expense draft not found.")
+        existing = self._claims.item_for_draft(org, draft.id)
+        if existing is not None:
+            if existing.claim_id == claim.id:
+                return self._view(principal, claim)  # already here: idempotent
+            raise DraftInAnotherReport(
+                "This expense is already in another report.",
+                details={"claim_id": str(existing.claim_id)},
+            )
+        items = self._claims.items(org, claim.id)
+        if len(items) >= MAX_ITEMS_PER_REPORT:
+            raise InvalidStateTransition(f"A report holds at most {MAX_ITEMS_PER_REPORT} expenses.")
+        self._claims.add_item(
+            ExpenseClaimItem(
+                id=uuid.uuid4(),
+                organization_id=org,
+                claim_id=claim.id,
+                draft_id=draft.id,
+                receipt_id=draft.receipt_id,
+                position=max((item.position for item in items), default=-1) + 1,
+            )
+        )
+        self._workflow.audit(
+            claim,
+            AuditAction.EXPENSE_REPORT_ITEM_ADDED,
+            principal,
+            request_id,
+            {"draft_id": str(draft.id)},
+        )
+        self._session.commit()
+        return self._view(principal, claim)
+
+    def remove_item(
+        self,
+        principal: Principal,
+        claim_id: uuid.UUID,
+        draft_id: uuid.UUID,
+        *,
+        request_id: str | None,
+    ) -> ClaimView:
+        claim = self._editable(principal, claim_id)
+        item = self._claims.item_for_draft(claim.organization_id, draft_id)
+        if item is None or item.claim_id != claim.id:
+            raise NotFound("That expense is not in this report.")
+        self._claims.delete_item(item)
+        self._workflow.audit(
+            claim,
+            AuditAction.EXPENSE_REPORT_ITEM_REMOVED,
+            principal,
+            request_id,
+            {"draft_id": str(draft_id)},
+        )
+        self._session.commit()
+        return self._view(principal, claim)
+
+    # --- submission -------------------------------------------------------------------------
+
     def submit(
         self,
         principal: Principal,
-        draft_id: uuid.UUID,
+        claim_id: uuid.UUID,
         *,
         request_id: str | None,
         now: datetime | None = None,
     ) -> tuple[ClaimView, bool]:
-        """Returns (claim, changed). Idempotent: submitting a claim that is already pending or
-        decided returns it unchanged."""
+        """Returns (report, changed). Idempotent: a report that is already pending or decided
+        is returned unchanged."""
         now = now or utcnow()
         org = principal.organization_id
-        draft = self._drafts.get(org, draft_id, for_update=True)
-        if draft is None or not can_view_expense_draft(principal, draft.employee_user_id):
-            raise NotFound("Expense draft not found.")
-        if not can_submit_expense_draft(principal, draft.employee_user_id):
-            raise AuthorizationError("Only the employee who owns the draft can submit it.")
-        assignment = self._claims.get_assignment(org, draft.employee_user_id, for_update=True)
-        claim = self._claims.get_for_draft(org, draft.id, for_update=True)
-        if claim is not None and ClaimStatus(claim.status) is not ClaimStatus.NEEDS_INFO:
-            return self._view(claim), False
-        if draft.status != DraftStatus.READY.value:
+        found = self._visible(principal, claim_id)
+        if not can_edit_expense_report(principal, found.employee_user_id):
+            raise AuthorizationError("Only the employee who owns the report can submit it.")
+        assignment = self._claims.get_assignment(org, found.employee_user_id, for_update=True)
+        claim = self._claims.get(org, found.id, for_update=True)
+        if claim is None:
+            raise NotFound("Expense report not found.")
+        if not report_editable(ClaimStatus(claim.status)):
+            return self._view(principal, claim), False
+
+        items = self._claims.items(org, claim.id)
+        if not items:
+            raise ReportEmpty("Add at least one expense before submitting.")
+        if claim.reimbursement_method is None:
+            raise ReimbursementRequired("Choose how you want to be reimbursed (Zelle or check).")
+        drafts = {
+            item.draft_id: self._drafts.get(org, item.draft_id, for_update=True)
+            for item in sorted(items, key=lambda i: i.draft_id)
+        }
+        not_ready = sorted(
+            str(draft_id)
+            for draft_id, draft in drafts.items()
+            if draft is None or draft.status != DraftStatus.READY.value
+        )
+        if not_ready:
             raise DraftNotReady(
-                "Complete the draft before submitting it.",
-                details={"issue_codes": sorted({issue["code"] for issue in draft.issues_json})},
+                "Complete every expense before submitting.", details={"draft_ids": not_ready}
+            )
+        currencies = sorted(
+            {draft.currency for draft in drafts.values() if draft and draft.currency}
+        )
+        if len(currencies) != 1:
+            raise ReportCurrencyMixed(
+                "All expenses in a report must use one currency.",
+                details={"currencies": currencies},
             )
         if assignment is None:
             raise ApproverNotConfigured(
                 "No approver is assigned to you yet; ask an administrator to assign one."
             )
 
-        recorded = self._assessments.record(principal, draft, request_id=request_id, now=now)
-        assessment = recorded.assessment
-        plan = plan_approvals(
-            Decision(assessment.decision),
-            [ApprovalLevel(level) for level in assessment.required_approvals_json],
-            self._routing,
-        )
-        resubmission = claim is not None
-        if claim is None:
-            claim = ExpenseClaim(
-                id=uuid.uuid4(),
-                organization_id=org,
-                employee_user_id=draft.employee_user_id,
-                draft_id=draft.id,
-                receipt_id=draft.receipt_id,
-                status=ClaimStatus.PENDING_APPROVAL.value,
-                submission_number=1,
-            )
-            self._claims.add(claim)
-        else:
-            transition(claim, ClaimStatus.PENDING_APPROVAL)
-            claim.submission_number += 1
-        self._copy_draft(claim, draft)
-        claim.assessment_id = assessment.id
-        claim.decision = assessment.decision
+        decisions: list[Decision] = []
+        required: set[ApprovalLevel] = set()
+        total = Decimal(0)
+        for item in items:
+            draft = drafts[item.draft_id]
+            assert draft is not None  # noqa: S101 (checked above)
+            recorded = self._assessments.record(principal, draft, request_id=request_id, now=now)
+            assessment = recorded.assessment
+            self._copy_draft(item, draft)
+            item.assessment_id = assessment.id
+            item.decision = assessment.decision
+            decisions.append(Decision(assessment.decision))
+            required.update(ApprovalLevel(level) for level in assessment.required_approvals_json)
+            total += _required(draft.amount, "amount")
+
+        decision = strictest(decisions)
+        plan = plan_approvals(decision, sorted(required), self._routing)
+        resubmission = claim.submission_number > 0
+        transition(claim, ClaimStatus.PENDING_APPROVAL)
+        claim.submission_number += 1
+        claim.currency = currencies[0]
+        claim.total_amount = total
+        claim.decision = decision.value
         claim.approval_plan_json = [level.value for level in plan]
         claim.routing_config_version = self._routing.version
         claim.submitted_at = now
@@ -382,14 +618,14 @@ class ExpenseClaimService:
             principal,
             request_id,
             {
-                "draft_id": str(draft.id),
-                "draft_version": draft.version,
                 "submission_number": claim.submission_number,
                 "resubmission": resubmission,
-                "assessment_id": str(assessment.id),
-                "decision": assessment.decision,
+                "item_count": len(items),
+                "assessment_ids": [str(item.assessment_id) for item in items],
+                "decision": decision.value,
                 "approval_plan": claim.approval_plan_json,
                 "routing_config_version": self._routing.version,
+                "reimbursement_method": claim.reimbursement_method,
             },
         )
         self._workflow.open_step(
@@ -402,10 +638,12 @@ class ExpenseClaimService:
             now=now,
         )
         self._session.commit()
-        return self._view(claim), True
+        return self._view(principal, claim), True
+
+    # --- reading ----------------------------------------------------------------------------
 
     def get(self, principal: Principal, claim_id: uuid.UUID) -> ClaimView:
-        return self._view(self._visible_claim(principal, claim_id))
+        return self._view(principal, self._visible(principal, claim_id))
 
     def list_claims(
         self,
@@ -416,11 +654,11 @@ class ExpenseClaimService:
         limit: int,
         offset: int,
     ) -> list[ClaimView]:
-        """Org-wide readers see every claim (optionally one employee's); everyone else sees
+        """Org-wide readers see every report (optionally one employee's); everyone else sees
         their own. Approvers find theirs through the inbox."""
         if not can_view_claims_org_wide(principal):
             if employee_user_id not in (None, principal.user_id):
-                raise AuthorizationError("You can only list your own claims.")
+                raise AuthorizationError("You can only list your own reports.")
             employee_user_id = principal.user_id
         rows = self._claims.list(
             principal.organization_id,
@@ -429,22 +667,28 @@ class ExpenseClaimService:
             limit=min(limit, MAX_PAGE_SIZE),
             offset=offset,
         )
-        return [self._view(row, detail=False) for row in rows]
+        return [self._view(principal, row, detail=False) for row in rows]
 
-    def assessment(self, principal: Principal, claim_id: uuid.UUID) -> AssessmentView:
-        """The evidence behind the latest submission, for everyone who can see the claim
-        (approvers can't read drafts, so this is how they see policy and duplicate results)."""
-        claim = self._visible_claim(principal, claim_id)
-        return self._assessments.view(principal, claim.draft_id, claim.assessment_id)
+    def item_assessment(
+        self, principal: Principal, claim_id: uuid.UUID, draft_id: uuid.UUID
+    ) -> AssessmentView:
+        """The assessment of one expense in the report's latest submission (or the expense's
+        latest assessment while the report is still being assembled)."""
+        claim = self._visible(principal, claim_id)
+        item = self._claims.item_for_draft(claim.organization_id, draft_id)
+        if item is None or item.claim_id != claim.id:
+            raise NotFound("That expense is not in this report.")
+        if item.assessment_id is None:
+            return self._assessments.latest(principal, item.draft_id)
+        return self._assessments.view(principal, item.draft_id, item.assessment_id)
 
     def audit_events(self, principal: Principal, claim_id: uuid.UUID) -> list[AuditEventView]:
-        claim = self._visible_claim(principal, claim_id)
+        claim = self._visible(principal, claim_id)
         if not can_view_claim_audit(principal):
             raise AuthorizationError("Audit history is visible to finance, admin and audit.")
-        # The claim's own events plus its draft's and receipt's: the full story (NFR-005).
-        events = self._claims.audit_events(
-            claim.organization_id, [claim.id, claim.draft_id, claim.receipt_id]
-        )
+        items = self._claims.items(claim.organization_id, claim.id)
+        # The report's own events plus its expenses' and receipts': the full story (NFR-005).
+        ids = [claim.id, *(i.draft_id for i in items), *(i.receipt_id for i in items)]
         return [
             AuditEventView(
                 event_id=event.id,
@@ -457,25 +701,46 @@ class ExpenseClaimService:
                 metadata=dict(event.event_metadata),
                 created_at=event.created_at,
             )
-            for event in events
+            for event in self._claims.audit_events(claim.organization_id, ids)
         ]
 
-    def _copy_draft(self, claim: ExpenseClaim, draft: ExpenseDraft) -> None:
-        claim.draft_version = draft.version
-        claim.merchant = _required(draft.merchant, "merchant")
-        claim.transaction_date = _required(draft.transaction_date, "transaction_date")
-        claim.amount = _required(draft.amount, "amount")
-        claim.currency = _required(draft.currency, "currency")
-        claim.category_id = _required(draft.category_id, "category")
-        claim.business_purpose = _required(draft.business_purpose, "business_purpose")
-        claim.project_code = draft.project_code
-        claim.client_name = draft.client_name
+    # --- helpers ----------------------------------------------------------------------------
 
-    def _visible_claim(self, principal: Principal, claim_id: uuid.UUID) -> ExpenseClaim:
+    def _copy_draft(self, item: ExpenseClaimItem, draft: ExpenseDraft) -> None:
+        item.draft_version = draft.version
+        item.merchant = _required(draft.merchant, "merchant")
+        item.transaction_date = _required(draft.transaction_date, "transaction_date")
+        item.amount = _required(draft.amount, "amount")
+        item.currency = _required(draft.currency, "currency")
+        item.category_id = _required(draft.category_id, "category")
+        item.business_purpose = _required(draft.business_purpose, "business_purpose")
+        item.project_code = draft.project_code
+        item.client_name = draft.client_name
+
+    def _visible(self, principal: Principal, claim_id: uuid.UUID) -> ExpenseClaim:
         return visible_claim(self._claims, principal, claim_id)
 
-    def _view(self, claim: ExpenseClaim, *, detail: bool = True) -> ClaimView:
-        return claim_view(self._claims, self._assessment_rows, claim, detail=detail)
+    def _editable(self, principal: Principal, claim_id: uuid.UUID) -> ExpenseClaim:
+        found = self._visible(principal, claim_id)
+        if not can_edit_expense_report(principal, found.employee_user_id):
+            raise AuthorizationError("Only the employee who owns the report can change it.")
+        claim = self._claims.get(principal.organization_id, found.id, for_update=True)
+        if claim is None:
+            raise NotFound("Expense report not found.")
+        if not report_editable(ClaimStatus(claim.status)):
+            raise ReportLocked(
+                "The report was submitted and can't be changed now.", details=self._lock(claim)
+            )
+        return claim
+
+    @staticmethod
+    def _lock(claim: ExpenseClaim) -> dict[str, object]:
+        return {"claim_id": str(claim.id), "claim_status": claim.status}
+
+    def _view(self, principal: Principal, claim: ExpenseClaim, *, detail: bool = True) -> ClaimView:
+        return claim_view(
+            self._claims, self._assessment_rows, self._drafts, principal, claim, detail=detail
+        )
 
 
 def visible_claim(
@@ -487,31 +752,87 @@ def visible_claim(
         claim.employee_user_id,
         claims.was_assigned(claim.organization_id, claim.id, principal.user_id),
     ):
-        raise NotFound("Expense claim not found.")
+        raise NotFound("Expense report not found.")
     return claim
+
+
+def _reimbursement_view(principal: Principal, claim: ExpenseClaim) -> ReimbursementView:
+    method = ReimbursementMethod(claim.reimbursement_method) if claim.reimbursement_method else None
+    if not can_view_reimbursement_details(principal, claim.employee_user_id):
+        return ReimbursementView(method, None, None, None, details_visible=False)
+    address = (
+        AddressView(
+            line1=claim.check_address_line1 or "",
+            line2=claim.check_address_line2,
+            city=claim.check_city or "",
+            state=claim.check_state or "",
+            postal_code=claim.check_postal_code or "",
+        )
+        if claim.check_address_line1
+        else None
+    )
+    return ReimbursementView(
+        method, claim.zelle_account, claim.check_payable_to, address, details_visible=True
+    )
 
 
 def claim_view(
     claims: ExpenseClaimRepository,
     assessments: ExpenseAssessmentRepository,
+    drafts: ExpenseDraftRepository,
+    principal: Principal,
     claim: ExpenseClaim,
     *,
     detail: bool = True,
 ) -> ClaimView:
     org = claim.organization_id
+    editable = report_editable(ClaimStatus(claim.status))
+    rows = claims.items(org, claim.id)
+    live = drafts.many(org, [row.draft_id for row in rows])
+    items: list[ClaimItemView] = []
+    for row in rows:
+        draft = live.get(row.draft_id)
+        # While the employee is assembling (or answering), show the drafts as they are now;
+        # once submitted, show exactly what was submitted.
+        source: ExpenseDraft | ExpenseClaimItem = draft if editable and draft else row
+        assessment = assessments.get(org, row.assessment_id) if row.assessment_id else None
+        items.append(
+            ClaimItemView(
+                draft_id=row.draft_id,
+                receipt_id=row.receipt_id,
+                position=row.position,
+                merchant=source.merchant,
+                transaction_date=source.transaction_date,
+                amount=_money(source.amount, source.currency),
+                category_id=source.category_id,
+                business_purpose=source.business_purpose,
+                project_code=source.project_code,
+                client_name=source.client_name,
+                draft_status=DraftStatus(draft.status) if draft else DraftStatus.NEEDS_INFO,
+                decision=Decision(row.decision) if row.decision else None,
+                reason_codes=[DecisionReason(c) for c in assessment.reason_codes_json]
+                if assessment
+                else [],
+                assessment_id=row.assessment_id,
+            )
+        )
+    if editable:
+        amounts = [item.amount for item in items if item.amount]
+        currencies = {a["currency"] for a in amounts}
+        total = (
+            {
+                "amount": str(sum(Decimal(a["amount"]) for a in amounts)),
+                "currency": currencies.pop(),
+            }
+            if amounts and len(currencies) == 1
+            else None
+        )
+    else:
+        total = _money(claim.total_amount, claim.currency)
+
     approvals: list[ApprovalRequestView] | None = None
-    assessment_view: ClaimAssessmentView | None = None
     export_view: ClaimExportView | None = None
     if detail:
-        job = ExportJobRepository(claims.session).latest_for_claim(org, claim.id)
-        if job is not None:
-            export_view = ClaimExportView(
-                export_job_id=job.id,
-                adapter_type=job.adapter_type,
-                status=job.status,
-                external_reference=job.external_reference,
-                last_error_code=job.last_error_code,
-            )
         actions_by_request: dict[uuid.UUID, list[ApprovalActionView]] = {}
         for action in claims.actions(org, claim.id):
             actions_by_request.setdefault(action.approval_request_id, []).append(
@@ -532,7 +853,6 @@ def claim_view(
                 approver_user_id=row.approver_user_id,
                 approver_role=row.approver_role,
                 status=ApprovalRequestStatus(row.status),
-                assessment_id=row.assessment_id,
                 completed_by_user_id=row.completed_by_user_id,
                 completed_at=row.completed_at,
                 created_at=row.created_at,
@@ -540,35 +860,28 @@ def claim_view(
             )
             for row in claims.requests(org, claim.id)
         ]
-        assessment = assessments.get(org, claim.assessment_id)
-        if assessment is not None:
-            assessment_view = ClaimAssessmentView(
-                assessment_id=assessment.id,
-                decision=Decision(assessment.decision),
-                reason_codes=[DecisionReason(code) for code in assessment.reason_codes_json],
-                required_approvals=[
-                    ApprovalLevel(level) for level in assessment.required_approvals_json
-                ],
-                policy_set_id=assessment.policy_set_id,
+        job = ExportJobRepository(claims.session).latest_for_claim(org, claim.id)
+        if job is not None:
+            export_view = ClaimExportView(
+                export_job_id=job.id,
+                adapter_type=job.adapter_type,
+                status=job.status,
+                external_reference=job.external_reference,
+                last_error_code=job.last_error_code,
             )
     return ClaimView(
         claim_id=claim.id,
-        draft_id=claim.draft_id,
-        receipt_id=claim.receipt_id,
         employee_user_id=claim.employee_user_id,
+        title=claim.title,
         status=ClaimStatus(claim.status),
         submission_number=claim.submission_number,
-        draft_version=claim.draft_version,
-        merchant=claim.merchant,
-        transaction_date=claim.transaction_date,
-        amount=_money(claim),
-        category_id=claim.category_id,
-        business_purpose=claim.business_purpose,
-        project_code=claim.project_code,
-        client_name=claim.client_name,
-        approval_plan=[ApprovalLevel(level) for level in claim.approval_plan_json],
+        reimbursement=_reimbursement_view(principal, claim),
+        total=total,
+        item_count=len(items),
+        decision=Decision(claim.decision) if claim.decision else None,
+        approval_plan=[ApprovalLevel(level) for level in claim.approval_plan_json or []],
         routing_config_version=claim.routing_config_version,
-        assessment=assessment_view,
+        items=items,
         approvals=approvals,
         export=export_view,
         submitted_at=claim.submitted_at,
@@ -585,6 +898,7 @@ class ApprovalService:
         self._session = session
         self._claims = ExpenseClaimRepository(session)
         self._assessments = ExpenseAssessmentRepository(session)
+        self._drafts = ExpenseDraftRepository(session)
         self._workflow = ClaimWorkflow(session)
 
     def inbox(self, principal: Principal, *, limit: int = 50) -> list[InboxItemView]:
@@ -595,6 +909,7 @@ class ApprovalService:
             roles=[Role.FINANCE.value] if principal.has_role(Role.FINANCE) else [],
             limit=min(limit, MAX_PAGE_SIZE),
         )
+        counts = self._claims.item_counts(principal.organization_id, [c.id for _, c in rows])
         return [
             InboxItemView(
                 approval_request_id=request.id,
@@ -604,11 +919,10 @@ class ApprovalService:
                 sequence=request.sequence,
                 requested_at=request.created_at,
                 employee_user_id=claim.employee_user_id,
-                merchant=claim.merchant,
-                transaction_date=claim.transaction_date,
-                amount=_money(claim),
-                category_id=claim.category_id,
-                decision=Decision(claim.decision),
+                title=claim.title,
+                total=_money(claim.total_amount, claim.currency),
+                item_count=counts.get(claim.id, 0),
+                decision=Decision(claim.decision) if claim.decision else None,
             )
             for request, claim in rows
         ]
@@ -651,12 +965,12 @@ class ApprovalService:
         if request.status != ApprovalRequestStatus.PENDING.value:
             mine = [a for a in actions if a.approval_request_id == request.id]
             if mine and mine[-1].actor_user_id == principal.user_id and mine[-1].action == action:
-                return self._view(claim)  # a retry of the action that closed this step
+                return self._view(principal, claim)  # a retry of the action that closed it
             raise InvalidStateTransition(
                 "This approval step is no longer pending.", details={"status": request.status}
             )
         if self._approved_earlier_step(actions, request, principal):
-            raise AuthorizationError("You already approved an earlier step of this claim.")
+            raise AuthorizationError("You already approved an earlier step of this report.")
 
         self._claims.add_action(
             ApprovalAction(
@@ -714,7 +1028,7 @@ class ApprovalService:
                 approval_request_id=request.id,
             )
         self._session.commit()
-        return self._view(claim)
+        return self._view(principal, claim)
 
     def _approve(
         self,
@@ -726,10 +1040,10 @@ class ApprovalService:
         now: datetime,
     ) -> None:
         self._workflow.audit(claim, AuditAction.APPROVAL_APPROVED, principal, request_id, step)
-        plan = [ApprovalLevel(level) for level in claim.approval_plan_json]
+        plan = [ApprovalLevel(level) for level in claim.approval_plan_json or []]
         following = next_step(plan, request.sequence)
         if following is not None:
-            # Close this step before opening the next: one PENDING step per claim (index).
+            # Close this step before opening the next: one PENDING step per report (index).
             self._session.flush()
             sequence, level = following
             self._workflow.open_step(
@@ -782,5 +1096,5 @@ class ApprovalService:
             for a in actions
         )
 
-    def _view(self, claim: ExpenseClaim) -> ClaimView:
-        return claim_view(self._claims, self._assessments, claim)
+    def _view(self, principal: Principal, claim: ExpenseClaim) -> ClaimView:
+        return claim_view(self._claims, self._assessments, self._drafts, principal, claim)

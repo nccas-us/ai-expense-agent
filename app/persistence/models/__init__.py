@@ -13,6 +13,7 @@ from app.persistence.models.expense_claim import (
     ApprovalRequest,
     ApproverAssignment,
     ExpenseClaim,
+    ExpenseClaimItem,
 )
 from app.persistence.models.expense_draft import ExpenseDraft, ExpenseDraftRevision
 from app.persistence.models.export_job import ExportJob
@@ -32,6 +33,7 @@ __all__ = [
     "ExpenseAssessment",
     "ExpenseCategory",
     "ExpenseClaim",
+    "ExpenseClaimItem",
     "ExpenseDraft",
     "ExpenseDraftRevision",
     "ExportJob",

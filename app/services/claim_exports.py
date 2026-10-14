@@ -28,6 +28,7 @@ from app.domain.expenses.exports import ExportErrorCode, ExportJobStatus, export
 from app.domain.money import Money
 from app.integrations.accounting.base import (
     ApprovedExpenseClaim,
+    ApprovedExpenseLine,
     ExpenseExportAdapter,
     ExportRejected,
     ExportUnavailable,
@@ -293,30 +294,56 @@ class ExportJobRunner:
 
     def _payload(self, session: Session, job: ExportJob) -> ApprovedExpenseClaim:
         org = job.organization_id
-        claim = ExpenseClaimRepository(session).get(org, job.claim_id)
-        if claim is None or claim.decided_at is None:
-            raise RuntimeError(f"Export job {job.id} has no approved claim.")
-        category = ExpenseCategoryRepository(session).get(org, claim.category_id)
-        receipt = ReceiptRepository(session).get(org, claim.receipt_id)
-        if category is None or receipt is None:
-            raise RuntimeError(f"Claim {claim.id} references a missing category or receipt.")
+        claims = ExpenseClaimRepository(session)
+        claim = claims.get(org, job.claim_id)
+        if (
+            claim is None
+            or claim.decided_at is None
+            or claim.total_amount is None
+            or claim.currency is None
+        ):
+            raise RuntimeError(f"Export job {job.id} has no approved report.")
+        categories = ExpenseCategoryRepository(session)
+        receipts = ReceiptRepository(session)
+        lines: list[ApprovedExpenseLine] = []
+        for item in claims.items(org, claim.id):
+            category = categories.get(org, item.category_id) if item.category_id else None
+            receipt = receipts.get(org, item.receipt_id)
+            if (
+                category is None
+                or receipt is None
+                or item.merchant is None
+                or item.transaction_date is None
+                or item.amount is None
+                or item.currency is None
+                or item.business_purpose is None
+            ):
+                raise RuntimeError(f"Report {claim.id} has an incomplete expense {item.draft_id}.")
+            lines.append(
+                ApprovedExpenseLine(
+                    draft_id=item.draft_id,
+                    merchant=item.merchant,
+                    transaction_date=item.transaction_date,
+                    amount=Money(item.amount, item.currency),
+                    category_code=category.code,
+                    category_name=category.name,
+                    category_external_mapping=dict(category.external_mapping_json),
+                    business_purpose=item.business_purpose,
+                    project_code=item.project_code,
+                    client_name=item.client_name,
+                    receipt_id=receipt.id,
+                    receipt_sha256=receipt.sha256,
+                )
+            )
         return ApprovedExpenseClaim(
             claim_id=claim.id,
             organization_id=org,
             idempotency_key=job.idempotency_key,
             employee_user_id=claim.employee_user_id,
-            merchant=claim.merchant,
-            transaction_date=claim.transaction_date,
-            amount=Money(claim.amount, claim.currency),
-            category_code=category.code,
-            category_name=category.name,
-            category_external_mapping=dict(category.external_mapping_json),
-            business_purpose=claim.business_purpose,
-            project_code=claim.project_code,
-            client_name=claim.client_name,
-            receipt_id=receipt.id,
-            receipt_sha256=receipt.sha256,
+            title=claim.title,
+            total=Money(claim.total_amount, claim.currency),
             approved_at=claim.decided_at,
+            lines=tuple(lines),
         )
 
     def _locked(self, session: Session, claimed: _Claimed) -> tuple[ExpenseClaim, ExportJob] | None:

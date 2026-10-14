@@ -42,8 +42,9 @@ class TestLifecycle:
     @pytest.mark.parametrize(
         ("current", "target", "allowed"),
         [
-            (None, ClaimStatus.PENDING_APPROVAL, True),
-            (None, ClaimStatus.APPROVED, False),
+            (ClaimStatus.DRAFT, ClaimStatus.PENDING_APPROVAL, True),
+            (ClaimStatus.DRAFT, ClaimStatus.APPROVED, False),
+            (ClaimStatus.NEEDS_INFO, ClaimStatus.DRAFT, False),
             (ClaimStatus.PENDING_APPROVAL, ClaimStatus.APPROVED, True),
             (ClaimStatus.PENDING_APPROVAL, ClaimStatus.REJECTED, True),
             (ClaimStatus.PENDING_APPROVAL, ClaimStatus.NEEDS_INFO, True),
@@ -61,15 +62,14 @@ class TestLifecycle:
             (ClaimStatus.PENDING_APPROVAL, ClaimStatus.EXPORT_PENDING, False),
         ],
     )
-    def test_transitions(
-        self, current: ClaimStatus | None, target: ClaimStatus, allowed: bool
-    ) -> None:
+    def test_transitions(self, current: ClaimStatus, target: ClaimStatus, allowed: bool) -> None:
         assert can_transition(current, target) is allowed
 
     @pytest.mark.parametrize(
         ("status", "editable"),
         [
             (None, True),
+            (ClaimStatus.DRAFT, True),
             (ClaimStatus.NEEDS_INFO, True),
             (ClaimStatus.PENDING_APPROVAL, False),
             (ClaimStatus.APPROVED, False),

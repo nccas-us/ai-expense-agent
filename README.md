@@ -121,7 +121,12 @@ curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1
 curl -X PUT -H "Authorization: Bearer dev-admin-token" -H "Content-Type: application/json" \
      -d '{"approver_user_id": "44444444-4444-4444-8444-444444444444"}' \
      localhost:8000/api/v1/approver-assignments/11111111-1111-4111-8111-111111111111
-curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/expense-drafts/<draft_id>/submit
+curl -X POST -H "Authorization: Bearer dev-employee-token" -H "Content-Type: application/json" \
+     -d '{"title": "October trip", "reimbursement": {"method": "ZELLE", "zelle_account": "me@example.com"}}' \
+     localhost:8000/api/v1/claims                                   # -> claim_id
+curl -X POST -H "Authorization: Bearer dev-employee-token" -H "Content-Type: application/json" \
+     -d '{"draft_id": "<draft_id>"}' localhost:8000/api/v1/claims/<claim_id>/items
+curl -X POST -H "Authorization: Bearer dev-employee-token" localhost:8000/api/v1/claims/<claim_id>/submit
 curl -H "Authorization: Bearer dev-approver-token" localhost:8000/api/v1/approvals/inbox
 curl -X POST -H "Authorization: Bearer dev-approver-token" -H "Content-Type: application/json" \
      -d '{"comment": "Fine"}' localhost:8000/api/v1/approval-requests/<approval_request_id>/approve

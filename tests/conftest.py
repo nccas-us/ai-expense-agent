@@ -134,6 +134,7 @@ def migrated_postgres_url(postgres_url: str) -> str:
 # Every application table; TRUNCATE takes them together, so FK order doesn't matter.
 _TABLES = (
     "export_jobs",
+    "expense_claim_items",
     "notification_outbox",
     "approval_actions",
     "approval_requests",

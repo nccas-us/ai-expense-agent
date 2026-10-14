@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api, ApiError, patch, post } from "../api/client";
+import { api, patch, post } from "../api/client";
 import type { Assessment, Category, Claim, Draft, Extraction } from "../api/types";
 import { AssessmentPanel } from "../components/AssessmentPanel";
 import { Badge, compareToReceipt, ErrorBox, Section, useLoad } from "../components/common";
 import { ReceiptViewer } from "../components/ReceiptViewer";
+import { newReportTitle } from "./ExpensesPage";
 
 interface Form {
   merchant: string;
@@ -56,6 +57,8 @@ export function DraftPage() {
   const navigate = useNavigate();
   const draft = useLoad(() => api<Draft>(`/expense-drafts/${draftId}`), [draftId]);
   const categories = useLoad(() => api<Category[]>("/expense-categories"), []);
+  const reports = useLoad(() => api<Claim[]>("/claims"), []);
+  const openReports = (reports.data ?? []).filter((r) => r.status === "DRAFT" || r.status === "NEEDS_INFO");
   const [extraction, setExtraction] = useState<Extraction | null>(null);
   const [assessment, setAssessment] = useState<Assessment | null>(null);
   const [form, setForm] = useState<Form | null>(null);
@@ -72,7 +75,8 @@ export function DraftPage() {
   if (draft.error) return <ErrorBox error={draft.error} />;
   if (!draft.data || !form) return <p className="muted">Loading…</p>;
   const current = draft.data;
-  const locked = current.claim_status !== null && current.claim_status !== "NEEDS_INFO";
+  const locked =
+    current.claim_status !== null && current.claim_status !== "DRAFT" && current.claim_status !== "NEEDS_INFO";
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -102,10 +106,18 @@ export function DraftPage() {
 
   const check = () => void run(async () => setAssessment(await post<Assessment>(`/expense-drafts/${draftId}/assessments`)));
 
-  const submit = () =>
+  // Expenses are submitted as part of an expense report (ADR-019).
+  const addTo = (claimId: string) =>
     void run(async () => {
-      const claim = await post<Claim>(`/expense-drafts/${draftId}/submit`);
-      navigate(`/claims/${claim.claim_id}`);
+      await post<Claim>(`/claims/${claimId}/items`, { draft_id: draftId });
+      navigate(`/claims/${claimId}`);
+    });
+
+  const newReport = () =>
+    void run(async () => {
+      const report = await post<Claim>("/claims", { title: newReportTitle() });
+      await post<Claim>(`/claims/${report.claim_id}/items`, { draft_id: draftId });
+      navigate(`/claims/${report.claim_id}`);
     });
 
   function source(field: "merchant" | "transaction_date" | "amount") {
@@ -142,11 +154,13 @@ export function DraftPage() {
             Status <Badge value={current.status} />{" "}
             {current.claim_id && (
               <Link to={`/claims/${current.claim_id}`}>
-                claim <Badge value={current.claim_status} />
+                in report <Badge value={current.claim_status} />
               </Link>
             )}
           </p>
-          {locked && <p className="muted">Submitted: changes wait until an approver asks for more information.</p>}
+          {locked && (
+            <p className="muted">Its report was submitted: changes wait until an approver asks for more information.</p>
+          )}
           {current.issues.length > 0 && (
             <ul className="issues">
               {current.issues.map((issue, i) => (
@@ -227,16 +241,30 @@ export function DraftPage() {
                 <button type="button" className="secondary" onClick={check}>
                   Check policy
                 </button>
-                <button type="button" onClick={submit} disabled={current.status !== "READY"}>
-                  {current.claim_status === "NEEDS_INFO" ? "Resubmit" : "Submit for approval"}
-                </button>
               </div>
             </fieldset>
           </form>
-          <ErrorBox error={error} />
-          {error instanceof ApiError && error.code === "APPROVER_NOT_CONFIGURED" && (
-            <p className="muted">An administrator needs to assign your approver first.</p>
+          {current.claim_id === null && (
+            <div className="add-to-report">
+              <p className="muted">Submit expenses by adding them to an expense report.</p>
+              <div className="actions">
+                {openReports.map((report) => (
+                  <button key={report.claim_id} type="button" className="secondary" onClick={() => addTo(report.claim_id)} disabled={busy}>
+                    Add to “{report.title}”
+                  </button>
+                ))}
+                <button type="button" onClick={newReport} disabled={busy}>
+                  Add to a new report
+                </button>
+              </div>
+            </div>
           )}
+          {current.claim_id && !locked && (
+            <p>
+              <Link to={`/claims/${current.claim_id}`}>Back to the report</Link>
+            </p>
+          )}
+          <ErrorBox error={error} />
         </Section>
         {assessment && (
           <Section title="Policy check">

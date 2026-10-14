@@ -130,6 +130,32 @@ class InvalidStateTransition(DomainError):
     code = "INVALID_STATE_TRANSITION"
 
 
+class ReportEmpty(DomainError):
+    code = "REPORT_EMPTY"
+
+
+class ReimbursementRequired(DomainError):
+    """The report has no reimbursement method (Zelle or check) yet."""
+
+    code = "REIMBURSEMENT_REQUIRED"
+
+
+class ReportCurrencyMixed(DomainError):
+    """A report is reimbursed and exported in one currency."""
+
+    code = "REPORT_CURRENCY_MIXED"
+
+
+class ReportLocked(DomainError):
+    """The report is pending or decided; it changes again only after an approver's question."""
+
+    code = "REPORT_LOCKED"
+
+
+class DraftInAnotherReport(DomainError):
+    code = "DRAFT_IN_ANOTHER_REPORT"
+
+
 class ExportNotConfigured(DomainError):
     """EXPORT_ADAPTER=none: this deployment exports nothing."""
 

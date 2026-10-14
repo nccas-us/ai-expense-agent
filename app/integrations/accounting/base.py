@@ -15,12 +15,10 @@ from app.domain.money import Money
 
 
 @dataclass(frozen=True)
-class ApprovedExpenseClaim:
-    claim_id: uuid.UUID
-    organization_id: uuid.UUID
-    # Send with every attempt; the target must treat a repeat as the same entry.
-    idempotency_key: str
-    employee_user_id: uuid.UUID
+class ApprovedExpenseLine:
+    """One expense of the report, with the values that were approved."""
+
+    draft_id: uuid.UUID
     merchant: str
     transaction_date: date
     amount: Money
@@ -33,7 +31,24 @@ class ApprovedExpenseClaim:
     client_name: str | None
     receipt_id: uuid.UUID
     receipt_sha256: str
+
+
+@dataclass(frozen=True)
+class ApprovedExpenseClaim:
+    """An approved expense report (ADR-019): one accounting entry with a line per expense.
+    How the employee is reimbursed (Zelle account, mailing address) is deliberately not here:
+    the books record the amount owed, not payment details."""
+
+    claim_id: uuid.UUID
+    organization_id: uuid.UUID
+    # Send with every attempt; the target must treat a repeat as the same entry.
+    idempotency_key: str
+    employee_user_id: uuid.UUID
+    title: str
+    # Every line is in this currency (enforced at submission).
+    total: Money
     approved_at: datetime
+    lines: tuple[ApprovedExpenseLine, ...]
 
 
 @dataclass(frozen=True)

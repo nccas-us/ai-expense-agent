@@ -9,8 +9,7 @@ entries. Prints no secrets.
 
 import json
 import os
-import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -18,10 +17,10 @@ from typing import Any
 import httpx2
 import pytest
 
-from app.domain.expenses.exports import export_idempotency_key
 from app.domain.money import Money
 from app.integrations.accounting.base import ApprovedExpenseClaim
 from app.integrations.accounting.erpnext import ERPNextExportAdapter
+from tests.fixtures.exports import approved_claim, line
 
 pytestmark = [
     pytest.mark.erpnext_live,
@@ -30,6 +29,9 @@ pytestmark = [
 
 CREDENTIALS = Path("var/erpnext/credentials.json")
 EXPENSE_ACCOUNT = "Entertainment Expenses - ED"
+TRAVEL_ACCOUNT = "Travel Expenses - ED"
+# Inside the local site's 2026 fiscal year.
+APPROVED_AT = datetime(2026, 10, 14, 12, 0, tzinfo=UTC)
 
 
 def config() -> dict[str, str]:
@@ -51,24 +53,25 @@ def config() -> dict[str, str]:
 
 
 def synthetic_claim() -> ApprovedExpenseClaim:
-    claim_id = uuid.uuid4()
-    return ApprovedExpenseClaim(
-        claim_id=claim_id,
-        organization_id=uuid.uuid4(),
-        idempotency_key=export_idempotency_key(claim_id),
-        employee_user_id=uuid.uuid4(),
-        merchant="Acme Bistro (synthetic test)",
-        transaction_date=date(2026, 10, 10),
-        amount=Money(Decimal("48.27"), "USD"),
-        category_code="MEALS",
-        category_name="Meals",
-        category_external_mapping={"erpnext": {"expense_account": EXPENSE_ACCOUNT}},
-        business_purpose="Client lunch",
-        project_code="P-1",
-        client_name=None,
-        receipt_id=uuid.uuid4(),
-        receipt_sha256="ab" * 32,
-        approved_at=datetime.now(UTC),
+    """A two-expense report: one entry, a debit per expense, the total credited."""
+    return approved_claim(
+        title="Client visit (synthetic test)",
+        approved_at=APPROVED_AT,
+        lines=[
+            line(
+                merchant="Acme Bistro (synthetic test)",
+                amount=Money(Decimal("48.27"), "USD"),
+                category_external_mapping={"erpnext": {"expense_account": EXPENSE_ACCOUNT}},
+                project_code="P-1",
+            ),
+            line(
+                merchant="Metro Cab (synthetic test)",
+                category_code="TRAVEL",
+                category_name="Travel",
+                amount=Money(Decimal("21.50"), "USD"),
+                category_external_mapping={"erpnext": {"expense_account": TRAVEL_ACCOUNT}},
+            ),
+        ],
     )
 
 
@@ -104,12 +107,19 @@ def test_export_posts_one_submitted_entry_and_retries_find_it() -> None:
         ).json()["data"]
 
     assert entry["docstatus"] == 1  # submitted, not a draft
-    assert (entry["company"], entry["posting_date"]) == (settings["ERPNEXT_COMPANY"], "2026-10-10")
+    assert (entry["company"], entry["posting_date"]) == (
+        settings["ERPNEXT_COMPANY"],
+        APPROVED_AT.date().isoformat(),
+    )
     lines = sorted(
         (row["account"], row["debit_in_account_currency"], row["credit_in_account_currency"])
         for row in entry["accounts"]
     )
     assert lines == sorted(
-        [(EXPENSE_ACCOUNT, 48.27, 0.0), (settings["ERPNEXT_CREDIT_ACCOUNT"], 0.0, 48.27)]
+        [
+            (EXPENSE_ACCOUNT, 48.27, 0.0),
+            (TRAVEL_ACCOUNT, 21.5, 0.0),
+            (settings["ERPNEXT_CREDIT_ACCOUNT"], 0.0, 69.77),
+        ]
     )
     assert len(same_key) == 1
