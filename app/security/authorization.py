@@ -14,13 +14,28 @@ def can_upload_receipt(principal: Principal) -> bool:
     return principal.has_role(Role.EMPLOYEE)
 
 
-def can_view_receipt(principal: Principal, owner_user_id: uuid.UUID) -> bool:
-    return principal.user_id == owner_user_id or principal.has_any_role(_ORG_WIDE_RECEIPT_READERS)
+def can_view_receipt(
+    principal: Principal, owner_user_id: uuid.UUID, *, assigned_approver: bool = False
+) -> bool:
+    """`assigned_approver`: an approval step of the receipt's claim was assigned to the
+    caller. They read the evidence they decide on (receipt, extraction, draft), nothing else
+    of the employee's (ADR-018)."""
+    return (
+        principal.user_id == owner_user_id
+        or principal.has_any_role(_ORG_WIDE_RECEIPT_READERS)
+        or assigned_approver
+    )
 
 
-def can_view_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:
+def can_view_receipt_org_wide(principal: Principal) -> bool:
+    return principal.has_any_role(_ORG_WIDE_RECEIPT_READERS)
+
+
+def can_view_expense_draft(
+    principal: Principal, employee_user_id: uuid.UUID, *, assigned_approver: bool = False
+) -> bool:
     # Same audience as the receipt the draft was made from.
-    return can_view_receipt(principal, employee_user_id)
+    return can_view_receipt(principal, employee_user_id, assigned_approver=assigned_approver)
 
 
 def can_edit_expense_draft(principal: Principal, employee_user_id: uuid.UUID) -> bool:

@@ -3,7 +3,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from app.api.dependencies import get_expense_draft_service, get_principal
@@ -173,6 +173,20 @@ class ExpenseDraftResponse(BaseModel):
             created_at=view.created_at,
             updated_at=view.updated_at,
         )
+
+
+@router.get("/expense-drafts", summary="List expense drafts, newest first")
+def list_expense_drafts(
+    principal: Annotated[Principal, Depends(get_principal)],
+    service: Annotated[ExpenseDraftService, Depends(get_expense_draft_service)],
+    employee_user_id: uuid.UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+) -> list[ExpenseDraftResponse]:
+    views = service.list_drafts(
+        principal, employee_user_id=employee_user_id, limit=limit, offset=offset
+    )
+    return [ExpenseDraftResponse.from_view(view) for view in views]
 
 
 @router.get("/expense-drafts/{draft_id}")

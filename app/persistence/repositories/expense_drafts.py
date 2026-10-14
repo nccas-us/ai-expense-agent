@@ -27,6 +27,20 @@ class ExpenseDraftRepository:
             query = query.with_for_update()
         return self._session.scalar(query)
 
+    def list(
+        self,
+        organization_id: uuid.UUID,
+        *,
+        employee_user_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> Sequence[ExpenseDraft]:
+        query = select(ExpenseDraft).where(ExpenseDraft.organization_id == organization_id)
+        if employee_user_id is not None:
+            query = query.where(ExpenseDraft.employee_user_id == employee_user_id)
+        query = query.order_by(ExpenseDraft.created_at.desc(), ExpenseDraft.id.desc())
+        return self._session.scalars(query.limit(limit).offset(offset)).all()
+
     def get_for_receipt(
         self, organization_id: uuid.UUID, receipt_id: uuid.UUID
     ) -> ExpenseDraft | None:

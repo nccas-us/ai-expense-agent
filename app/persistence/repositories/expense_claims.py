@@ -149,6 +149,25 @@ class ExpenseClaimRepository:
             is not None
         )
 
+    def approver_assigned_to_receipt(
+        self, organization_id: uuid.UUID, receipt_id: uuid.UUID, user_id: uuid.UUID
+    ) -> bool:
+        """Whether a step of the claim made from this receipt was ever assigned to the user."""
+        return (
+            self._session.scalar(
+                select(ApprovalRequest.id)
+                .join(ExpenseClaim, ExpenseClaim.id == ApprovalRequest.claim_id)
+                .where(
+                    ExpenseClaim.organization_id == organization_id,
+                    ExpenseClaim.receipt_id == receipt_id,
+                    ApprovalRequest.organization_id == organization_id,
+                    ApprovalRequest.approver_user_id == user_id,
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
     def inbox(
         self,
         organization_id: uuid.UUID,

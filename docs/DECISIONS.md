@@ -306,3 +306,28 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - Refresh tokens expire after about 100 days without use; exports then fail with `QBO_AUTH_FAILED` until someone reconnects.
 - The local ERPNext uses throwaway `Administrator`/`admin` credentials and binds to localhost only; it is for verification, not data.
 
+---
+
+## ADR-018 — Web UI: thin React client, same-origin API, approver evidence access
+**Status:** Accepted (2026-10-14)
+
+**Context:** Phase 7 asks for a usable employee and approver experience: login, receipt upload, draft correction, status tracking, an approver inbox with review evidence, and a basic admin policy editor. CLAUDE.md prescribes React + TypeScript + Vite with a minimal component library and business rules on the backend. There is no production identity provider yet (ADR-007), and approvers couldn't read the receipt or extraction they decide on (an open item from ADR-015).
+
+**Decision:**
+- **Client.** `web/`: React 19, React Router 7, TypeScript 5.9 (strict), Vite 8, no component library (one stylesheet). It is a thin client: it shows what the API returns and never re-implements a rule. Role-based navigation and hidden buttons are convenience only; every action is still authorized by the API, and the UI shows the API's error message and code.
+- **Same origin, no CORS.** In development Vite proxies `/api` to uvicorn; in production a reverse proxy serves `web/dist` and `/api` from one origin. The API has no CORS configuration, so other origins can't call it with a user's token.
+- **Login.** Development sign-in only: the bearer token from `DEV_AUTH_TOKENS`, kept in `sessionStorage` (cleared with the tab, never `localStorage`), with quick-pick buttons for the `.env.example` identities in development builds. The token is not a cookie, so there is no CSRF surface. OIDC (authorization code + PKCE) replaces this before production; it needs an identity-provider choice (REQUIREMENTS §6).
+- **New endpoints for the UI.** `GET /me` (the caller's ID, organization and roles), `GET /expense-drafts` (own drafts; org-wide readers can see everyone's), `GET /receipts/{id}/content` (the stored file, re-checked against its SHA-256 before serving; `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, a sandboxing CSP and `inline` disposition).
+- **Approver evidence.** A user any approval step of a claim was ever assigned to can read that claim's receipt, file, extraction, draft and latest draft assessment, and nothing else of the employee's (DESIGN §5: receipt image, confidence, employee edits). Read access only: editing and assessing stay with the owner, finance and admin.
+- **Review screen.** Claimed versus extracted values with confidence, a highlight only where the employee's value differs from the receipt, the category's source, policy rule results with their messages, duplicate findings (another employee's draft ID stays hidden), the approval history with comments, export status, and approve/reject/ask actions shown only to the step's assignee.
+- **Receipt display.** Fetched with the bearer token into a blob URL (revoked on unmount): `<img>` for images, `<object>` for PDFs.
+- **Tests.** Vitest + Testing Library with `fetch` mocked (`npm test`, in CI). A Playwright end-to-end test (`npm run e2e`, opt-in, against a running stack with `AI_PROVIDER=mock`) drives the whole flow through the browser: admin configuration, upload, draft completion, policy check, submission, manager and finance approval, mock export.
+
+**Why:** A thin client keeps one source of truth for rules and permissions. Same-origin serving removes a whole class of cross-origin mistakes. Giving approvers read access scoped to their own steps is what DESIGN §5 needs, without widening approver access to everything an employee files.
+
+**Consequences:**
+- Not production-ready until OIDC login exists. A token in `sessionStorage` is readable by any script on the page, so the UI must stay free of third-party scripts and HTML injection (React escapes by default; `dangerouslySetInnerHTML` is not used).
+- Approvers keep read access after they're reassigned, matching ADR-015's claim visibility.
+- Admin screens are basic: policies are edited as JSON (validated by the server, with field errors shown), and approver assignments take raw user IDs until a users directory exists.
+- No draft or claim search beyond the status filter; no pagination controls in the UI (the first 50–100 rows).
+

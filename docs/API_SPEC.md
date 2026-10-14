@@ -60,6 +60,10 @@ Process liveness. Never touches dependencies. `200 {"status": "ok"}`.
 ### GET `/ready` (implemented)
 `200 {"status": "ready", "checks": {"database": "ok"}}`, or `503` with `"not_ready"` and the failing check marked `"error"`. Bounded by `DATABASE_CONNECT_TIMEOUT_SECONDS`.
 
+## 3a. Session (implemented)
+### GET `/me`
+The caller, from the bearer token: `{"user_id", "organization_id", "roles": ["EMPLOYEE", ...]}`. For the UI to decide what to show; every endpoint still authorizes on its own (ADR-018).
+
 ## 4. Receipts
 ### POST `/receipts` (implemented)
 Multipart upload with one field, `file`. Requires the `EMPLOYEE` role; the owner and organization come from the token, never the request.
@@ -99,6 +103,9 @@ Visible to the owner, and to `FINANCE`, `ADMIN` and `AUDITOR` in the same organi
 }
 ```
 `expense_draft_id` is set once extraction has succeeded; the worker creates the draft in the same transaction (ADR-013).
+
+### GET `/receipts/{receipt_id}/content` (implemented)
+The stored file with its own content type (`image/jpeg`, `image/png`, `application/pdf`). Verified against the receipt's SHA-256 before serving; a mismatch is `503 STORAGE_UNAVAILABLE` and the bytes are never sent. Headers: `Content-Disposition: inline; filename="receipt-{id}.{ext}"`, `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`, `Content-Security-Policy: sandbox; default-src 'none'; img-src 'self'`. Same visibility as the receipt.
 
 ### GET `/receipts/{receipt_id}/extraction` (implemented)
 Latest schema-validated extraction (ADR-009). Same visibility as `GET /receipts/{id}`; others get `404 NOT_FOUND`. If the receipt is visible but extraction hasn't succeeded yet, `404 EXTRACTION_NOT_AVAILABLE` with `details.processing_status` (`PENDING`, `RUNNING`, `RETRY_WAIT` or `FAILED`).
@@ -147,7 +154,10 @@ Visible to whoever can see the job's receipt. Jobs are run by the extraction wor
 ```
 
 ## 6. Expense Drafts
-Created by the extraction worker, one per receipt (ADR-013). Visible to whoever can see the receipt; only the owning employee can edit (other same-organization readers get `403 FORBIDDEN`).
+Created by the extraction worker, one per receipt (ADR-013). Visible to whoever can see the receipt; only the owning employee can edit (other same-organization readers get `403 FORBIDDEN`). Receipts, their files and extractions, drafts and draft assessments are also readable by anyone an approval step of the draft's claim was ever assigned to (ADR-018).
+
+### GET `/expense-drafts` (implemented)
+Newest first; `limit` (1–100, default 50), `offset`. Employees see their own drafts; `FINANCE`, `ADMIN` and `AUDITOR` see the organization's and may filter with `employee_user_id` (others get `403` for anyone but themselves). Items have the same shape as below.
 
 ### GET `/expense-drafts/{draft_id}` (implemented)
 ```json
