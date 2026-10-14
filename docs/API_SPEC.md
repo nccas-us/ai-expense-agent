@@ -32,7 +32,12 @@ Error codes in use:
 
 | HTTP | Code | When |
 |---|---|---|
-| 401 | `AUTHENTICATION_REQUIRED` | Missing, malformed or unknown bearer token |
+| 401 | `AUTHENTICATION_REQUIRED` | No valid session cookie or bearer token |
+| 401 | `INVALID_CREDENTIALS` | Wrong email or password, unknown email, or account locked or not active (one answer for all) |
+| 403 | `CSRF_HEADER_REQUIRED` | Cookie-authenticated write, or a sign-in POST, without `X-CSRF-Protection: 1` |
+| 409 | `USER_EXISTS` | Inviting an email that already has an account |
+| 409 | `LAST_ADMIN` | The change would leave no active admin, or remove the caller's own admin rights |
+| 410 | `LINK_INVALID` | Invitation or reset link unknown, used, replaced or expired |
 | 403 | `FORBIDDEN` | Role can never perform the action |
 | 404 | `NOT_FOUND` | Missing **or** not authorized |
 | 409 | `DRAFT_LOCKED` | The expense's report is pending or decided (`details.claim_id`, `details.claim_status`) |
@@ -65,9 +70,60 @@ Process liveness. Never touches dependencies. `200 {"status": "ok"}`.
 ### GET `/ready` (implemented)
 `200 {"status": "ready", "checks": {"database": "ok"}}`, or `503` with `"not_ready"` and the failing check marked `"error"`. Bounded by `DATABASE_CONNECT_TIMEOUT_SECONDS`.
 
-## 3a. Session (implemented)
+## 3a. Sign-in and session (implemented, ADR-020)
+Browsers authenticate with an HttpOnly session cookie set by the endpoints below. Development and tests may send `Authorization: Bearer <DEV_AUTH_TOKENS token>` instead (ADR-007; refused in production). A request with a bearer token is judged on it alone. Cookie-authenticated `POST`/`PUT`/`PATCH`/`DELETE` requests, and every `POST /auth/...`, need the header `X-CSRF-Protection: 1` (`403 CSRF_HEADER_REQUIRED`). Sign-in responses send `Cache-Control: no-store`.
+
 ### GET `/me`
-The caller, from the bearer token: `{"user_id", "organization_id", "roles": ["EMPLOYEE", ...]}`. For the UI to decide what to show; every endpoint still authorizes on its own (ADR-018).
+```json
+{"user_id": "uuid", "organization_id": "uuid", "organization_name": "Acme", "roles": ["EMPLOYEE"],
+ "email": "pat@acme.com", "display_name": "Pat", "has_password": true, "identities": ["google"],
+ "auth": "SESSION"}
+```
+For the UI to decide what to show; every endpoint still authorizes on its own (ADR-018). With a development token, `email`, `display_name` and `organization_name` are null and `auth` is `DEV_TOKEN`.
+
+### GET `/auth/config` (public)
+`{"password": true, "providers": [{"name": "google", "label": "Google", "accepts_invitations": true}], "dev_tokens": false}`. `accepts_invitations`: the provider is trusted to verify emails, so a verified email matching an invitation (or an existing account) signs in; other providers must be linked first.
+
+### POST `/auth/login`
+`{"email", "password"}` → `200` with the `/me` body and the session cookie. Any failure is `401 INVALID_CREDENTIALS` with the same message. Five wrong passwords lock the account for 15 minutes.
+
+### POST `/auth/logout`
+Ends the session and clears the cookie. `204`, also when not signed in.
+
+### POST `/auth/links/inspect`
+`{"token"}` → `{"purpose": "INVITE" | "PASSWORD_RESET", "email", "display_name", "organization_name", "expires_at"}`, or `410 LINK_INVALID`. The token comes from the link's fragment (`/invite#<token>`, `/reset#<token>`) and travels only in request bodies.
+
+### POST `/auth/links/complete`
+`{"token", "password"}` → sets the password (12–128 characters; `422 VALIDATION_ERROR` with `details.field: "password"`), activates an invited user, ends every other session and open link, and signs in: `200` with the `/me` body and the cookie.
+
+### POST `/auth/password`
+Signed-in users: `{"current_password", "new_password"}` → `204`. Wrong current password: `401 INVALID_CREDENTIALS`. Ends the user's other sessions.
+
+### GET `/auth/oidc/{provider}/start?intent=login|link`
+Redirects (`302`) to the provider with PKCE, `state` and `nonce`, and sets a short-lived state cookie. `intent=link` needs a session and adds the provider account to it. Unknown provider: `404`.
+
+### GET `/auth/oidc/{provider}/callback?code&state`
+The provider's redirect target (register `{PUBLIC_BASE_URL}/api/v1/auth/oidc/{provider}/callback`). On success it sets the session cookie and redirects to `/` (for `link`, to `/account?linked={provider}`). Otherwise it redirects to `/login?error=CODE` (`/account?error=CODE` when linking, for errors other than `STATE_MISMATCH`): `STATE_MISMATCH`, `CANCELLED`, `PROVIDER_ERROR`, `PROVIDER_UNAVAILABLE`, `NO_ACCOUNT`, `EMAIL_NOT_VERIFIED`, `ACCOUNT_DISABLED`, `IDENTITY_IN_USE`, `ALREADY_LINKED`, `SIGN_IN_REQUIRED`, `RETRY`.
+
+## 3b. Users (implemented, ADR-020)
+Read: `ADMIN`, `FINANCE`, `AUDITOR`; write: `ADMIN`. Other organizations' users are `404`. Responses that contain a link send `Cache-Control: no-store`; the link is shown once (only its digest is stored).
+
+User shape: `{"user_id", "email", "display_name", "roles", "status": "INVITED" | "ACTIVE" | "DISABLED", "has_password", "identities": ["google"], "last_sign_in_at", "created_at"}`.
+
+### GET `/users`
+The organization's users, by name.
+
+### POST `/users`
+`{"email", "display_name", "roles": ["EMPLOYEE", ...]}` → `201 {"user": {...}, "link": {"purpose": "INVITE", "url": "https://.../invite#<token>", "expires_at"}}`. Existing email: `409 USER_EXISTS`.
+
+### PATCH `/users/{user_id}`
+Any of `display_name`, `roles` (at least one), `enabled` (`false` disables and ends the user's sessions and links at once; `true` re-enables: `ACTIVE`, or `INVITED` if they never set up a sign-in). Removing your own admin role, disabling yourself, or leaving the organization without an active admin: `409 LAST_ADMIN`.
+
+### POST `/users/{user_id}/invitation`
+A new invitation link for an `INVITED` user (the old one stops working). Others: `409 INVALID_STATE_TRANSITION`.
+
+### POST `/users/{user_id}/password-reset`
+A one-time reset link for an `ACTIVE` user (24 hours). Using it sets a new password and signs out the user's sessions.
 
 ## 4. Receipts
 ### POST `/receipts` (implemented)

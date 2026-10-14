@@ -242,7 +242,11 @@ class TestSettings:
 
     def test_allowed_in_production_and_secrets_stay_hidden(self) -> None:
         settings = Settings(
-            **self.BASE, **self.ERPNEXT, app_env="production", ai_provider="anthropic"
+            **self.BASE,
+            **self.ERPNEXT,
+            app_env="production",
+            ai_provider="anthropic",
+            public_base_url="https://expenses.example.com",
         )
         assert "s3cr3t-value" not in repr(settings)
         assert "s3cr3t-value" not in str(settings.model_dump())

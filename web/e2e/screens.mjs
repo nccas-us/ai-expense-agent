@@ -8,6 +8,7 @@ const browser = await chromium.launch();
 async function as(role, context) {
   const page = await (await browser.newContext(context)).newPage();
   await page.goto(base);
+  await page.getByText("Development sign-in").click();
   await page.getByRole("button", { name: role, exact: true }).click();
   await page.getByRole("button", { name: "sign out" }).waitFor();
   return page;

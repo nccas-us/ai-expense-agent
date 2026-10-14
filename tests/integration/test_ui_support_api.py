@@ -42,7 +42,14 @@ def test_me(api_client: TestClient) -> None:
     assert body == {
         "user_id": str(FINANCE_A.identity.user_id),
         "organization_id": str(FINANCE_A.identity.organization_id),
+        "organization_name": None,
         "roles": ["EMPLOYEE", "FINANCE"],
+        # Development tokens have no user record (ADR-007, ADR-020).
+        "email": None,
+        "display_name": None,
+        "has_password": False,
+        "identities": [],
+        "auth": "DEV_TOKEN",
     }
     assert api_client.get("/api/v1/me").status_code == 401
 

@@ -148,3 +148,14 @@ def can_request_export(principal: Principal) -> bool:
 
 def can_view_exports(principal: Principal) -> bool:
     return can_view_claims_org_wide(principal)
+
+
+def can_manage_users(principal: Principal) -> bool:
+    """Invite, change roles, disable, issue reset links (ADR-020)."""
+    return principal.has_role(Role.ADMIN)
+
+
+def can_view_users(principal: Principal) -> bool:
+    # Finance and audit see who exists (to read approval history and assign approvers);
+    # they can't change anyone.
+    return principal.has_any_role(frozenset({Role.ADMIN, Role.FINANCE, Role.AUDITOR}))

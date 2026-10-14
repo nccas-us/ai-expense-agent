@@ -133,7 +133,7 @@ Deliverables:
 Goal: limited real-user pilot.
 
 Deliverables:
-- OIDC production auth.
+- OIDC production auth. Done (ADR-020): passwords, Google and any OIDC provider, invitation-only accounts, cookie sessions.
 - Object-storage production adapter.
 - Malware scanning.
 - Monitoring dashboards/alerts.

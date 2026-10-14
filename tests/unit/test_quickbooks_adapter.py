@@ -324,6 +324,7 @@ class TestSettings:
             app_env="production",
             ai_provider="anthropic",
             qbo_environment="production",
+            public_base_url="https://expenses.example.com",
             qbo_token_store_path=tmp_path / "token",
         )
         for secret in ("c1ient-s3cret", "r3fresh-t0ken"):

@@ -966,3 +966,146 @@ tr.selected:hover td {
     border-top: 1px solid var(--line);
   }
 }
+
+/* --- sign-in (ADR-020) ------------------------------------------------------------------- */
+
+.small {
+  font-size: 13px;
+}
+
+.notice {
+  color: var(--ok);
+  background: var(--ok-soft);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+}
+
+button.wide,
+.provider-button {
+  width: 100%;
+}
+
+button.wide {
+  margin: 4px 0 14px;
+}
+
+.providers {
+  display: grid;
+  gap: 10px;
+  margin: 18px 0 6px;
+}
+
+.provider-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: #fff;
+  color: var(--text);
+  font-weight: 600;
+  font-size: 14px;
+  box-shadow: 0 1px 2px rgba(23, 32, 51, 0.06);
+  transition:
+    background 0.15s,
+    border-color 0.15s;
+}
+
+.provider-button:hover {
+  background: var(--neutral-soft);
+  border-color: #b9c1ce;
+  text-decoration: none;
+}
+
+/* Google's mark, drawn in CSS (four-colour "G" ring) so no image or script is loaded. */
+.provider-button.google::before {
+  content: "";
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: conic-gradient(from -40deg, #ea4335 0 25%, #fbbc05 0 45%, #34a853 0 70%, #4285f4 0 100%);
+  -webkit-mask: radial-gradient(circle, transparent 4.5px, #000 5px);
+  mask: radial-gradient(circle, transparent 4.5px, #000 5px);
+  flex: none;
+}
+
+.divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 16px 0;
+  color: var(--faint);
+  font-size: 13px;
+}
+
+.divider::before,
+.divider::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+details.dev {
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+
+details.dev summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.account-link {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.methods {
+  padding-left: 18px;
+}
+
+form.narrow {
+  max-width: 420px;
+}
+
+.role-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 12px;
+}
+
+label.choice.small {
+  font-size: 13px;
+  padding: 5px 10px;
+}
+
+.actions.compact {
+  margin: 0;
+  gap: 6px;
+}
+
+.actions.compact button {
+  padding: 6px 10px;
+  font-size: 13px;
+}
+
+.link-box {
+  background: var(--accent-soft);
+  border: 1px solid #c9d3f6;
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-bottom: 20px;
+}
+
+.link-box .row input {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 13px;
+}

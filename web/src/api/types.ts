@@ -6,7 +6,53 @@ export type Role = "EMPLOYEE" | "APPROVER" | "FINANCE" | "ADMIN" | "AUDITOR";
 export interface Me {
   user_id: string;
   organization_id: string;
+  organization_name: string | null;
   roles: Role[];
+  // Null for development tokens, which have no user record.
+  email: string | null;
+  display_name: string | null;
+  has_password: boolean;
+  identities: string[];
+  auth: "SESSION" | "DEV_TOKEN";
+}
+
+export interface SignInProvider {
+  name: string;
+  label: string;
+  accepts_invitations: boolean;
+}
+
+export interface AuthConfig {
+  password: boolean;
+  providers: SignInProvider[];
+  dev_tokens: boolean;
+}
+
+export interface LinkDetails {
+  purpose: "INVITE" | "PASSWORD_RESET";
+  email: string;
+  display_name: string;
+  organization_name: string;
+  expires_at: string;
+}
+
+export type UserStatus = "INVITED" | "ACTIVE" | "DISABLED";
+
+export interface UserRecord {
+  user_id: string;
+  email: string;
+  display_name: string;
+  roles: Role[];
+  status: UserStatus;
+  has_password: boolean;
+  identities: string[];
+  last_sign_in_at: string | null;
+  created_at: string;
+}
+
+export interface IssuedLink {
+  user: UserRecord;
+  link: { purpose: "INVITE" | "PASSWORD_RESET"; url: string; expires_at: string };
 }
 
 export interface MoneyValue {

@@ -10,23 +10,59 @@
 - Soft deletion/retention strategy must be explicit for financial records.
 - Identifiers longer than 63 characters are truncated by PostgreSQL, so constraint and index names must stay under that.
 
-**Implementation status (Phase 7):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014); `approver_assignments`, `expense_claims`, `approval_requests`, `approval_actions` and `notification_outbox` in `0006` (ADR-015); `export_jobs` in `0007` (ADR-016); `expense_claim_items` and the report columns in `0008` (ADR-019). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
+**Implementation status (Phase 7):** `receipts`, `processing_jobs` and `audit_events` exist (migration `0002`); `receipt_extractions` was added in `0003`; `expense_categories`, `merchant_category_mappings`, `expense_drafts`, `expense_draft_revisions` and `category_recommendations` in `0004` (ADR-013); `policy_sets`, `policy_rules`, `expense_assessments`, `policy_rule_results` and `duplicate_findings` in `0005` (ADR-014); `approver_assignments`, `expense_claims`, `approval_requests`, `approval_actions` and `notification_outbox` in `0006` (ADR-015); `export_jobs` in `0007` (ADR-016); `expense_claim_items` and the report columns in `0008` (ADR-019); `organizations`, `users`, `password_credentials`, `user_identities`, `auth_links`, `user_sessions` and `oidc_login_requests` in `0009` (ADR-020). `organization_id` and user ID columns are plain UUIDs, not foreign keys, because `organizations` and `users` tables don't exist yet. Identities come from the auth stub (ADR-007). Add the FKs when those tables are introduced.
 
 ## 2. Core Entities
 
-### Organization
+### Organization (implemented, migration 0009)
 - `id`
 - `name`
-- `default_currency`
 - `created_at`
+- Planned: `default_currency`
 
-### User
+Migration 0009 created a row for every organization ID already used by application data. Other tables' `organization_id` columns don't have foreign keys yet.
+
+### User (implemented, migration 0009)
 - `id`
-- `organization_id`
-- `external_subject_id`
-- `email`
+- `organization_id` (FK)
+- `email` (trimmed, lower-case; **unique** system-wide)
 - `display_name`
-- `status`
+- `roles` (array of `EMPLOYEE`, `APPROVER`, `FINANCE`, `ADMIN`, `AUDITOR`; at least one)
+- `status` (`INVITED`, `ACTIVE`, `DISABLED`)
+- `last_sign_in_at`, `created_at`, `updated_at`
+
+Development tokens (ADR-007) carry user IDs that have no row here.
+
+### PasswordCredential (implemented, migration 0009)
+- `user_id` (PK, FK)
+- `password_hash` (Argon2id PHC string)
+- `failed_attempts`, `locked_until`
+- `updated_at`
+
+### UserIdentity (implemented, migration 0009)
+A sign-in through an OIDC provider, linked to a user.
+- `id`, `user_id` (FK)
+- `provider`, `subject` (**unique** together)
+- `email` (as the provider reported it when linked; display only)
+- `created_at`, `last_used_at`
+
+Unique `(user_id, provider)`: one account per provider per user.
+
+### AuthLink (implemented, migration 0009)
+One-time invitation or password-reset link.
+- `id`, `user_id` (FK)
+- `purpose` (`INVITE`, `PASSWORD_RESET`)
+- `token_hash` (SHA-256, **unique**; the token itself is never stored)
+- `created_by`, `created_at`, `expires_at`, `used_at`, `revoked_at`
+
+### UserSession (implemented, migration 0009)
+- `id`, `user_id` (FK)
+- `token_hash` (SHA-256 of the cookie value, **unique**)
+- `method` (`PASSWORD` or the provider name)
+- `created_at`, `last_seen_at`, `expires_at`, `revoked_at`
+
+### OidcLoginRequest (implemented, migration 0009)
+One authorization-code round trip: `id`, `provider`, `state_hash` (unique), `nonce`, `code_verifier`, `intent` (`LOGIN`, `LINK`), `user_id` (for `LINK`), `created_at`, `expires_at` (10 minutes), `used_at`.
 
 ### EmployeeProfile
 - `id`

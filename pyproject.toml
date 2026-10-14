@@ -26,6 +26,9 @@ dependencies = [
     # Render single-page PDFs to PNG for image-only local vision models (ADR-011).
     "pypdfium2>=5.14,<6",
     "pillow>=12",
+    # Sign-in (ADR-020): Argon2id password hashing; ID-token signature checks for OIDC.
+    "argon2-cffi>=25.1,<26",
+    "pyjwt[crypto]>=2.15,<3",
 ]
 
 [project.optional-dependencies]

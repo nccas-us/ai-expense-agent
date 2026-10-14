@@ -12,6 +12,9 @@ export function Money({ value }: { value: MoneyValue | null | undefined }) {
 }
 
 const TONE: Record<string, string> = {
+  ACTIVE: "ok",
+  INVITED: "info",
+  DISABLED: "bad",
   READY: "ok",
   APPROVED: "ok",
   EXPORTED: "ok",
