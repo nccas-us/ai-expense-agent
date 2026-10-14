@@ -59,7 +59,11 @@ from app.persistence.repositories.expense_claims import ExpenseClaimRepository
 from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
 from app.persistence.repositories.receipt_extractions import ReceiptExtractionRepository
-from app.security.authorization import can_edit_expense_draft, can_view_expense_draft
+from app.security.authorization import (
+    can_edit_expense_draft,
+    can_view_expense_draft,
+    can_view_receipt_org_wide,
+)
 from app.security.principal import Principal
 
 
@@ -468,6 +472,19 @@ class DraftEngine:
         )
 
 
+def visible_to(principal: Principal, draft: ExpenseDraft, claims: ExpenseClaimRepository) -> bool:
+    """Draft read access, including approvers assigned to the draft's claim (ADR-018)."""
+    if can_view_expense_draft(principal, draft.employee_user_id):
+        return True
+    return can_view_expense_draft(
+        principal,
+        draft.employee_user_id,
+        assigned_approver=claims.approver_assigned_to_receipt(
+            draft.organization_id, draft.receipt_id, principal.user_id
+        ),
+    )
+
+
 class ExpenseDraftService:
     def __init__(self, session: Session) -> None:
         self._session = session
@@ -597,11 +614,33 @@ class ExpenseDraftService:
             draft.category_source = CategorySource.EMPLOYEE.value
             changed.add(DraftField.CATEGORY)
 
+    def list_drafts(
+        self,
+        principal: Principal,
+        *,
+        employee_user_id: uuid.UUID | None,
+        limit: int,
+        offset: int,
+    ) -> list[DraftView]:
+        """Newest first. Org-wide readers see everyone's (optionally one employee's); others
+        see their own."""
+        if not can_view_receipt_org_wide(principal):
+            if employee_user_id not in (None, principal.user_id):
+                raise AuthorizationError("You can only list your own drafts.")
+            employee_user_id = principal.user_id
+        rows = self._drafts.list(
+            principal.organization_id,
+            employee_user_id=employee_user_id,
+            limit=min(limit, 100),
+            offset=offset,
+        )
+        return [self._view(row) for row in rows]
+
     def _visible_draft(
         self, principal: Principal, draft_id: uuid.UUID, *, for_update: bool = False
     ) -> ExpenseDraft:
         draft = self._drafts.get(principal.organization_id, draft_id, for_update=for_update)
-        if draft is None or not can_view_expense_draft(principal, draft.employee_user_id):
+        if draft is None or not visible_to(principal, draft, self._claims):
             raise NotFound("Expense draft not found.")
         return draft
 

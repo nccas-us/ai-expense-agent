@@ -2,7 +2,7 @@ import uuid
 from datetime import date, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Header, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Header, Request, Response, UploadFile, status
 from pydantic import BaseModel
 
 from app.api.dependencies import (
@@ -148,6 +148,41 @@ def get_receipt(
         created_at=view.created_at,
         processing=ProcessingJobResponse.from_view(view.processing),
         expense_draft_id=view.expense_draft_id,
+    )
+
+
+_EXTENSION = {
+    ReceiptFileType.JPEG: "jpg",
+    ReceiptFileType.PNG: "png",
+    ReceiptFileType.PDF: "pdf",
+}
+
+
+@router.get(
+    "/receipts/{receipt_id}/content",
+    summary="The receipt file itself",
+    response_class=Response,
+    responses={200: {"content": {"image/jpeg": {}, "image/png": {}, "application/pdf": {}}}},
+)
+def get_receipt_content(
+    receipt_id: uuid.UUID,
+    principal: Annotated[Principal, Depends(get_principal)],
+    service: Annotated[ReceiptQueryService, Depends(get_receipt_query_service)],
+) -> Response:
+    content = service.get_content(principal, receipt_id)
+    return Response(
+        content=content.content,
+        media_type=content.content_type.value,
+        headers={
+            "Content-Disposition": (
+                f'inline; filename="receipt-{receipt_id}.{_EXTENSION[content.content_type]}"'
+            ),
+            # Uploaded bytes: never sniffed as something else, never cached by shared caches,
+            # and sandboxed so an embedded document can't run script against this origin.
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Content-Security-Policy": "sandbox; default-src 'none'; img-src 'self'",
+        },
     )
 
 

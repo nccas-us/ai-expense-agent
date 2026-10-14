@@ -106,7 +106,7 @@ Implemented (ADR-007, ADR-013, ADR-014, ADR-015):
 - Policy sets: readable by `ADMIN`, `FINANCE` and `AUDITOR`; created, validated and activated by `ADMIN` only. Employees see the rules that affected them through their assessments.
 - Claims: visible to the owner, `FINANCE`, `ADMIN`, `AUDITOR`, and anyone an approval step of the claim was ever assigned to (they keep read access to what they decided). Only the owner submits. Audit history per claim: `FINANCE`, `ADMIN`, `AUDITOR`. Approver assignments: written by `ADMIN`, read by `ADMIN`, `FINANCE`, `AUDITOR`.
 - Exports: requested or retried by `FINANCE` or `ADMIN`; export jobs read by `FINANCE`, `ADMIN`, `AUDITOR` (ADR-016). The external reference shown on claims is the target's entry ID, never a credential. Connector credentials (ADR-017) come from the environment or a secret manager and are read only by the worker; they are `SecretStr` settings, excluded from reprs and dumps, and never logged. The QuickBooks refresh token rotates: the newest is kept by a `TokenStore` (`var/qbo/refresh_token` in development, gitignored; production needs a secret-manager store). Export error codes are stored without response bodies, which can echo document values. Live connector tests are opt-in and post only synthetic entries to a sandbox or the local ERPNext.
-- Approvers can't read the employee's draft, receipt or extraction; they see the claim and its assessment. Notifications carry IDs only, and the log adapter logs IDs only.
+- Approvers assigned to any step of a claim can read that claim's receipt (metadata, file and extraction), draft and draft assessment, and nothing else of the employee's (ADR-018). It's read-only: editing and assessing stay with the owner, finance and admin. Before ADR-018 they saw only the claim and its assessment. Notifications carry IDs only, and the log adapter logs IDs only.
 - Assessments: run by the owning employee, `FINANCE` or `ADMIN` (they write evidence, so `AUDITOR` only reads); read by whoever can read the draft. A duplicate finding shows the other draft's ID only to callers who can read that draft, so an employee learns that a matching expense exists but not whose it is.
 
 Examples:
@@ -115,6 +115,11 @@ Examples:
 - Finance: organization claims according to policy.
 - Auditor: read-only scoped access.
 - Admin: configuration, not automatically unrestricted secret access.
+
+### Web UI (ADR-018)
+- Same origin as the API (Vite proxy in development, a reverse proxy in production); the API sets no CORS headers.
+- Development sign-in only: the bearer token lives in `sessionStorage`, never `localStorage`, and isn't a cookie, so there is no CSRF surface. Any script on the page could read it, so the UI loads no third-party scripts and never renders HTML from data (React escaping; no `dangerouslySetInnerHTML`). OIDC with PKCE replaces this before production.
+- Receipt files are fetched with the token into revocable blob URLs. The file endpoint re-checks the SHA-256 and sends `nosniff`, `no-store` and a sandboxing CSP, so an uploaded file can't be served as something else or run script.
 
 ## 5. Data Protection
 - TLS 1.2+ in production, preferably current platform defaults.

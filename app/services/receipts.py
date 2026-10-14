@@ -30,9 +30,10 @@ from app.domain.errors import (
 from app.domain.processing.jobs import JobStatus, JobType
 from app.domain.receipts.file_types import SIGNATURE_BYTES, ReceiptFileType, validate_receipt_file
 from app.domain.receipts.statuses import UploadStatus
-from app.integrations.storage.base import ObjectStorage, ObjectStorageError
+from app.integrations.storage.base import ObjectNotFound, ObjectStorage, ObjectStorageError
 from app.persistence.models import AuditEvent, ProcessingJob, Receipt
 from app.persistence.repositories.audit_events import AuditEventRepository
+from app.persistence.repositories.expense_claims import ExpenseClaimRepository
 from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
 from app.persistence.repositories.processing_jobs import ProcessingJobRepository
 from app.persistence.repositories.receipt_extractions import ReceiptExtractionRepository
@@ -281,8 +282,16 @@ class ReceiptIntakeService:
             logger.warning("Failed to discard orphaned receipt object", extra={"key": object_key})
 
 
+@dataclass(frozen=True)
+class ReceiptContent:
+    content: bytes
+    content_type: ReceiptFileType
+
+
 class ReceiptQueryService:
-    def __init__(self, session: Session) -> None:
+    def __init__(self, session: Session, storage: ObjectStorage | None = None) -> None:
+        self._storage = storage
+        self._claims = ExpenseClaimRepository(session)
         self._receipts = ReceiptRepository(session)
         self._jobs = ProcessingJobRepository(session)
         self._extractions = ReceiptExtractionRepository(session)
@@ -349,12 +358,37 @@ class ReceiptQueryService:
             created_at=row.created_at,
         )
 
+    def get_content(self, principal: Principal, receipt_id: uuid.UUID) -> ReceiptContent:
+        """The stored artifact, checked against its recorded hash before it is served."""
+        receipt = self._authorized_receipt(principal, receipt_id)
+        if self._storage is None:
+            raise RuntimeError("ReceiptQueryService needs storage to serve content.")
+        try:
+            content = self._storage.get(receipt.object_key)
+        except ObjectNotFound as exc:
+            raise NotFound("Receipt file not found.") from exc
+        except (ObjectStorageError, OSError) as exc:
+            raise StorageUnavailable("Receipt storage is unavailable.") from exc
+        if hashlib.sha256(content).hexdigest() != receipt.sha256:
+            # Evidence must be exactly what was uploaded; never serve other bytes.
+            logger.error("Receipt %s content does not match its hash", receipt.id)
+            raise StorageUnavailable("Receipt file failed its integrity check.")
+        return ReceiptContent(content, ReceiptFileType(receipt.content_type))
+
     def _authorized_receipt(
         self, principal: Principal, receipt_id: uuid.UUID, not_found: str = "Receipt not found."
     ) -> Receipt:
         receipt = self._receipts.get(principal.organization_id, receipt_id)
         # Same response for "missing" and "not yours" so IDs can't be probed (SECURITY.md §2).
-        if receipt is None or not can_view_receipt(principal, receipt.owner_user_id):
+        if receipt is None:
+            raise NotFound(not_found)
+        if not can_view_receipt(principal, receipt.owner_user_id) and not can_view_receipt(
+            principal,
+            receipt.owner_user_id,
+            assigned_approver=self._claims.approver_assigned_to_receipt(
+                receipt.organization_id, receipt.id, principal.user_id
+            ),
+        ):
             raise NotFound(not_found)
         return receipt
 

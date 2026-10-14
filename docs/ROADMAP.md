@@ -117,6 +117,8 @@ Candidate first adapters:
 - QuickBooks Online.
 
 ## Phase 7 — Web UI
+**Status:** Implemented (2026-10-14), see ADR-018, except production login: sign-in uses development bearer tokens until an OIDC provider is chosen.
+
 Goal: usable employee/approver experience.
 
 Deliverables:

@@ -142,6 +142,14 @@ APPROVED claim
 
 As built (ADR-016): approval queues an `export_jobs` row in its transaction. The worker claims it with a lease, builds the canonical `ApprovedExpenseClaim`, calls the configured `ExpenseExportAdapter` outside any transaction with the idempotency key `expense-claim:{claim_id}`, and finishes only if its `lease_token` still matches. Retries use exponential backoff; a final failure sets `EXPORT_FAILED` and notifies finance, who can retry with `POST /claims/{id}/export`. Only the mock adapter exists.
 
+### Web UI (as built, ADR-018)
+```text
+Browser (React, web/) --same origin--> /api/v1 (FastAPI)
+   dev: Vite :5173 proxies /api -> uvicorn :8000
+   prod: reverse proxy serves web/dist and /api
+```
+The UI is a thin client: pages map to API calls, rules stay on the server, and visibility in the UI mirrors (never replaces) API authorization.
+
 ## 5. AI Boundary
 All provider-specific implementation lives behind interfaces.
 

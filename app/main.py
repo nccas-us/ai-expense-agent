@@ -13,6 +13,7 @@ from app.api.routes import (
     expense_claims,
     expense_drafts,
     health,
+    me,
     policy_sets,
     receipts,
 )
@@ -51,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.middleware("http")(request_id_middleware)
     install_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
+    app.include_router(me.router, prefix=API_PREFIX)
     app.include_router(receipts.router, prefix=API_PREFIX)
     app.include_router(expense_drafts.router, prefix=API_PREFIX)
     app.include_router(expense_assessments.router, prefix=API_PREFIX)

@@ -58,6 +58,7 @@ from app.persistence.repositories.expense_assessments import (
     ExpenseAssessmentRepository,
 )
 from app.persistence.repositories.expense_categories import ExpenseCategoryRepository
+from app.persistence.repositories.expense_claims import ExpenseClaimRepository
 from app.persistence.repositories.expense_drafts import ExpenseDraftRepository
 from app.persistence.repositories.policy_sets import PolicySetRepository
 from app.security.authorization import can_assess_expense_draft, can_view_expense_draft
@@ -357,8 +358,10 @@ class ExpenseAssessmentService:
         )
 
     def _visible_draft(self, principal: Principal, draft_id: uuid.UUID) -> ExpenseDraft:
+        from app.services.expense_drafts import visible_to
+
         draft = self._drafts.get(principal.organization_id, draft_id)
-        if draft is None or not can_view_expense_draft(principal, draft.employee_user_id):
+        if draft is None or not visible_to(principal, draft, ExpenseClaimRepository(self._session)):
             raise NotFound("Expense draft not found.")
         return draft
 

@@ -81,7 +81,7 @@ Audit trail + status
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
-Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) and Phase 6 (export of approved claims: mock, QuickBooks Online and ERPNext adapters) are implemented; see `docs/ROADMAP.md` for what comes next.
+Requires Python 3.12+ and Docker. Phases 0–5 (skeleton, receipt intake, AI extraction, expense drafts and categorization, duplicate and policy engine, claims and human approval) Phase 6 (export of approved claims: mock, QuickBooks Online and ERPNext adapters) and Phase 7 (web UI, development sign-in) are implemented; see `docs/ROADMAP.md` for what comes next.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\Activate.ps1
@@ -131,6 +131,8 @@ python -m app.worker --once
 curl -H "Authorization: Bearer dev-finance-token" localhost:8000/api/v1/claims/<claim_id>
 pytest
 ```
+
+Web UI (`web/`, needs Node 22.12+): `cd web && npm ci && npm run dev`, then open http://127.0.0.1:5173 and pick a sample identity. Run the API and the worker as above; `AI_PROVIDER=mock` keeps uploads free.
 
 API docs are served at `http://localhost:8000/docs`. `CLAUDE.md` has the full command reference.
 

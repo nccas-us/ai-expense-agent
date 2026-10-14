@@ -79,8 +79,9 @@ def get_receipt_intake_service(
 
 def get_receipt_query_service(
     session: Annotated[Session, Depends(get_db_session)],
+    storage: Annotated[ObjectStorage, Depends(get_storage)],
 ) -> ReceiptQueryService:
-    return ReceiptQueryService(session)
+    return ReceiptQueryService(session, storage)
 
 
 def get_expense_draft_service(
