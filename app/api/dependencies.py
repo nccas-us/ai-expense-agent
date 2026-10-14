@@ -9,10 +9,12 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from app.api.cookies import session_cookie_name
 from app.config import Settings
 from app.domain.errors import AuthenticationRequired
 from app.integrations.storage.base import ObjectStorage
 from app.security.authentication import Authenticator
+from app.security.oidc import OidcProvider
 from app.security.principal import Principal
 from app.services.approver_assignments import ApproverAssignmentService
 from app.services.claim_exports import ClaimExportService
@@ -22,6 +24,8 @@ from app.services.expense_claims import ApprovalService, ExpenseClaimService
 from app.services.expense_drafts import ExpenseDraftService
 from app.services.policy_sets import PolicySetService
 from app.services.receipts import ReceiptIntakeService, ReceiptQueryService
+from app.services.sign_in import SignInService
+from app.services.users import UserAdminService
 
 
 def get_settings(request: Request) -> Settings:
@@ -57,16 +61,68 @@ _bearer_scheme = HTTPBearer(
 )
 
 
+def get_oidc_providers(request: Request) -> dict[str, OidcProvider]:
+    providers: dict[str, OidcProvider] = request.app.state.oidc_providers
+    return providers
+
+
+def get_sign_in_service(
+    session: Annotated[Session, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    providers: Annotated[dict[str, OidcProvider], Depends(get_oidc_providers)],
+) -> SignInService:
+    return SignInService(session, settings, providers)
+
+
+def get_user_admin_service(
+    session: Annotated[Session, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> UserAdminService:
+    return UserAdminService(session, settings)
+
+
+def _principal_or_none(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+    authenticator: Authenticator,
+) -> Principal | None:
+    """Bearer token (development, ADR-007) or the session cookie (ADR-020). A request that
+    sends a bearer token is judged on it alone, so a bad token never falls back to a cookie."""
+    request.state.session_id = None
+    if credentials is not None:
+        token = credentials.credentials.strip()
+        return authenticator.authenticate(token) if token else None
+    settings: Settings = request.app.state.settings
+    cookie = request.cookies.get(session_cookie_name(settings))
+    if not cookie:
+        return None
+    with request.app.state.session_factory() as session:
+        found = SignInService(session, settings, {}).principal_for_session(cookie)
+    if found is None:
+        return None
+    principal, session_id = found
+    request.state.session_id = session_id
+    return principal
+
+
 def get_principal(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
     authenticator: Annotated[Authenticator, Depends(get_authenticator)],
 ) -> Principal:
-    token = credentials.credentials.strip() if credentials is not None else ""
-    principal = authenticator.authenticate(token) if token else None
+    principal = _principal_or_none(request, credentials, authenticator)
     if principal is None:
-        # One message for missing, malformed and unknown tokens: don't help token guessing.
-        raise AuthenticationRequired("Valid bearer token required.")
+        # One message for missing, malformed, unknown and expired credentials.
+        raise AuthenticationRequired("Sign in required.")
     return principal
+
+
+def get_optional_principal(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer_scheme)],
+    authenticator: Annotated[Authenticator, Depends(get_authenticator)],
+) -> Principal | None:
+    return _principal_or_none(request, credentials, authenticator)
 
 
 def get_receipt_intake_service(

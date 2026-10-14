@@ -137,7 +137,25 @@ curl -H "Authorization: Bearer dev-finance-token" localhost:8000/api/v1/claims/<
 pytest
 ```
 
-Web UI (`web/`, needs Node 22.12+): `cd web && npm ci && npm run dev`, then open http://127.0.0.1:5173 and pick a sample identity. Run the API and the worker as above; `AI_PROVIDER=mock` keeps uploads free.
+Web UI (`web/`, needs Node 22.12+): `cd web && npm ci && npm run dev`, then open http://localhost:5173. Run the API and the worker as above; `AI_PROVIDER=mock` keeps uploads free. In development, "Development sign-in" offers the sample identities; real accounts come from invitations.
+
+### Accounts and sign-in (ADR-020)
+Accounts exist only by invitation. Create an organization's first admin, then invite everyone else from **Users** in the UI:
+
+```bash
+python -m app.cli bootstrap-admin --org-name "Acme Inc" --email admin@acme.com --name "Ada Admin"
+# prints a one-time invitation link: open it to set a password (or use Google, below)
+```
+
+Use `--org-id 00000000-0000-4000-8000-000000000001` to join the sample development organization, so the new admin sees the data created with the development tokens.
+
+### Sign in with Google
+1. In [Google Cloud Console](https://console.cloud.google.com/), create or pick a project, then open **APIs & Services → OAuth consent screen** (Google Auth Platform). Choose **External** (or **Internal** for a Google Workspace organization), enter an app name and support email, and keep the scopes `openid`, `email`, `profile`. While the app is in **Testing**, add each Gmail address that will sign in under **Test users**.
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID**, type **Web application**. Under **Authorized redirect URIs** add `http://localhost:5173/api/v1/auth/oidc/google/callback` (it must be `PUBLIC_BASE_URL` plus that path; add the `127.0.0.1` variant too if you browse that way, and your production https URL later).
+3. Put the client ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, check `PUBLIC_BASE_URL`, and restart the API.
+4. Invite the person's Gmail address under **Users**. They choose **Continue with Google** on the sign-in page (or on their invitation page). Google's verified email activates the invitation.
+
+Other OpenID Connect providers (Microsoft Entra ID, Okta, Auth0, Keycloak, ...) go in `OIDC_PROVIDERS` (see `.env.example`). Unless marked `trust_email`, users link them from **My account** before using them to sign in.
 
 API docs are served at `http://localhost:8000/docs`. `CLAUDE.md` has the full command reference.
 

@@ -75,6 +75,7 @@ class TestDevAuthSettings:
             database_url=DB_URL,
             ai_provider="anthropic",
             export_adapter="none",
+            public_base_url="https://expenses.example.com",
         )
         assert settings.dev_auth_tokens == {}
 

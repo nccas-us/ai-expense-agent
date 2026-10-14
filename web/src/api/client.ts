@@ -14,8 +14,9 @@ export class ApiError extends Error {
   }
 }
 
-// Development tokens live in sessionStorage: gone when the tab closes, never in localStorage.
-// A production identity provider (OIDC) replaces this (ADR-018).
+// Users sign in with a password or an identity provider and hold an HttpOnly session cookie the
+// page can't read (ADR-020). Development tokens (ADR-007) live in sessionStorage instead: gone
+// when the tab closes, never in localStorage.
 export function getToken(): string | null {
   return sessionStorage.getItem(TOKEN_KEY);
 }
@@ -48,8 +49,10 @@ export async function request(path: string, init: RequestInit = {}): Promise<Res
   const headers = new Headers(init.headers);
   const token = getToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
+  // Proves to the API that the request comes from this page (a cross-site form can't set it).
+  headers.set("X-CSRF-Protection", "1");
   if (init.body && !(init.body instanceof FormData)) headers.set("Content-Type", "application/json");
-  const response = await fetch(`/api/v1${path}`, { ...init, headers });
+  const response = await fetch(`/api/v1${path}`, { ...init, headers, credentials: "same-origin" });
   if (!response.ok) throw await toError(response);
   return response;
 }

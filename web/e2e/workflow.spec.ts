@@ -21,6 +21,7 @@ async function signIn(
 ): Promise<Page> {
   const page = await (await browser.newContext(options)).newPage();
   await page.goto("/");
+  await page.getByText("Development sign-in").click();
   await page.getByRole("button", { name: role, exact: true }).click();
   await expect(page.getByRole("button", { name: "sign out" })).toBeVisible();
   return page;

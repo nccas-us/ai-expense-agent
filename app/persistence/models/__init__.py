@@ -17,6 +17,15 @@ from app.persistence.models.expense_claim import (
 )
 from app.persistence.models.expense_draft import ExpenseDraft, ExpenseDraftRevision
 from app.persistence.models.export_job import ExportJob
+from app.persistence.models.identity import (
+    AuthLink,
+    OidcLoginRequest,
+    Organization,
+    PasswordCredential,
+    User,
+    UserIdentity,
+    UserSession,
+)
 from app.persistence.models.notification import NotificationOutbox
 from app.persistence.models.policy_set import PolicyRule, PolicySet
 from app.persistence.models.processing_job import ProcessingJob
@@ -28,6 +37,7 @@ __all__ = [
     "ApprovalRequest",
     "ApproverAssignment",
     "AuditEvent",
+    "AuthLink",
     "CategoryRecommendation",
     "DuplicateFinding",
     "ExpenseAssessment",
@@ -39,10 +49,16 @@ __all__ = [
     "ExportJob",
     "MerchantCategoryMapping",
     "NotificationOutbox",
+    "OidcLoginRequest",
+    "Organization",
+    "PasswordCredential",
     "PolicyRule",
     "PolicyRuleResult",
     "PolicySet",
     "ProcessingJob",
     "Receipt",
     "ReceiptExtraction",
+    "User",
+    "UserIdentity",
+    "UserSession",
 ]

@@ -86,9 +86,14 @@ MVP may use a development authentication stub behind a clear interface.
 
 **Implemented (ADR-007):** `app/security/authentication.py` defines the `Authenticator` protocol. `DevTokenAuthenticator` maps static bearer tokens from `DEV_AUTH_TOKENS` to a user, organization and roles. Settings validation refuses `DEV_AUTH_TOKENS` when `APP_ENV=production`, so production can't start with the stub enabled; with no authenticator configured, every request is 401 (fail closed). Tokens are excluded from settings `repr` and `model_dump`.
 
-Production must use a real identity provider (OIDC/OAuth2 recommended).
-
-Do not implement home-grown password storage unless explicitly required and reviewed.
+**Implemented (ADR-020):** users sign in with a password stored in the application, with Google, or with any OpenID Connect provider added by configuration. Accounts exist only by admin invitation.
+- Passwords: Argon2id; 12–128 characters, no composition rules; the email itself refused. Five failures lock the account for 15 minutes. Every failure gets the same answer and the same hashing work, so responses don't reveal which emails have accounts. Password storage was explicitly requested, and ADR-020 records its review.
+- OIDC: authorization code + PKCE (S256), `state` bound to the browser with a cookie, `nonce`. ID tokens are checked against the provider's JWKS (asymmetric algorithms only), plus issuer, audience/`azp` and expiry. Email matching is allowed only for providers marked `trust_email` (Google); others must be linked from a signed-in account first. Roles never come from the provider.
+- Sessions: a random 256-bit token in an HttpOnly, SameSite=Lax cookie (Secure with the `__Host-` prefix; required in production), stored as a digest and checked on every request. At most 12 hours, 2 hours idle. Sign-out, disabling, and password resets take effect on the next request.
+- CSRF: cookie-authenticated writes and every sign-in POST need `X-CSRF-Protection: 1`; there is no CORS.
+- Invitation and reset links are single-use, stored as digests, and carried in the URL fragment, so they never reach server logs.
+- Audit: invitations, activation, role changes, disabling, password set/changed/reset-issued, identity links, sign-in, failed sign-in (with a reason code) and sign-out. Never a password, token, code or link.
+- Open items: MFA (beyond what providers enforce), per-IP rate limiting (do it at the proxy), emailed invitations and self-service reset (need an email channel).
 
 ## 4. Authorization
 Initial roles:
@@ -124,7 +129,7 @@ Examples:
 ### Web UI (ADR-018)
 - Same origin as the API (Vite proxy in development, a reverse proxy in production); the API sets no CORS headers.
 - Responsive down to phone width (ADR-019); the same pages and the same API authorization on every device.
-- Development sign-in only: the bearer token lives in `sessionStorage`, never `localStorage`, and isn't a cookie, so there is no CSRF surface. Any script on the page could read it, so the UI loads no third-party scripts and never renders HTML from data (React escaping; no `dangerouslySetInnerHTML`). OIDC with PKCE replaces this before production.
+- Sign-in uses the HttpOnly session cookie (ADR-020), which page scripts can't read; every request carries `X-CSRF-Protection: 1`. Development tokens still live in `sessionStorage`, never `localStorage`. The UI loads no third-party scripts (provider logos are CSS) and never renders HTML from data (React escaping; no `dangerouslySetInnerHTML`).
 - Receipt files are fetched with the token into revocable blob URLs. The file endpoint re-checks the SHA-256 and sends `nosniff`, `no-store` and a sandboxing CSP, so an uploaded file can't be served as something else or run script.
 
 ## 5. Data Protection

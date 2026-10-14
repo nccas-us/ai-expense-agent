@@ -4,15 +4,34 @@ Business policy (thresholds, rules, categories) deliberately does not live here;
 it belongs in versioned application data. See docs/DESIGN.md §12.
 """
 
+import re
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.security.authentication import DevIdentity
 
 _MIB = 1024 * 1024
+_PROVIDER_NAME = re.compile(r"^[a-z][a-z0-9]{1,31}$")
+GOOGLE_ISSUER = "https://accounts.google.com"
+
+
+class OidcProviderSettings(BaseModel):
+    """One OpenID Connect identity provider (ADR-020). Google is configured with
+    GOOGLE_CLIENT_ID/SECRET; any other provider goes in OIDC_PROVIDERS as JSON."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    label: str = Field(min_length=1, max_length=40)
+    issuer: str = Field(pattern=r"^https://[^\s]+$")
+    client_id: str = Field(min_length=1)
+    client_secret: SecretStr
+    # Only providers that verify email ownership (Google does) may sign in or activate an
+    # invited user by email match; for others the identity must be linked first.
+    trust_email: bool = False
+    scopes: str = "openid email profile"
 
 
 class Settings(BaseSettings):
@@ -35,6 +54,23 @@ class Settings(BaseSettings):
     # Development-only bearer tokens -> identity (ADR-007), as JSON in DEV_AUTH_TOKENS.
     # Tokens are credentials: excluded from repr and model_dump.
     dev_auth_tokens: dict[str, DevIdentity] = Field(default_factory=dict, repr=False, exclude=True)
+
+    # Sign-in (ADR-020). PUBLIC_BASE_URL is the origin users open in the browser (the UI; the
+    # API is served under it at /api/v1). It builds OIDC redirect URIs and one-time links, so
+    # it must match the host the browser uses exactly (localhost and 127.0.0.1 differ).
+    public_base_url: str = Field(default="http://localhost:5173", pattern=r"^https?://[^/\s]+$")
+    # Secure cookies work on http://localhost in current browsers; turn off only for clients
+    # that refuse them over plain HTTP (tests). Required in production.
+    session_cookie_secure: bool = True
+    session_max_hours: int = Field(default=12, ge=1, le=24 * 30)
+    session_idle_minutes: int = Field(default=120, ge=5, le=24 * 60)
+    invite_link_days: int = Field(default=7, ge=1, le=30)
+    reset_link_hours: int = Field(default=24, ge=1, le=24 * 7)
+    password_sign_in_enabled: bool = True
+    google_client_id: str | None = None
+    google_client_secret: SecretStr | None = None
+    oidc_providers: dict[str, OidcProviderSettings] = Field(default_factory=dict, repr=False)
+    oidc_timeout_seconds: float = Field(default=10, gt=0, le=60)
 
     # Receipt extraction (ADR-009, ADR-011). "mock" returns a fixed synthetic extraction for
     # offline development and is refused in production. "ollama" runs a local model (no API
@@ -96,6 +132,39 @@ class Settings(BaseSettings):
     qbo_credit_account_id: str | None = None
     qbo_token_store_path: Path = Path("var/qbo/refresh_token")
     qbo_timeout_seconds: float = Field(default=30, gt=0, le=300)
+
+    @field_validator("oidc_providers")
+    @classmethod
+    def _provider_names(
+        cls, providers: dict[str, OidcProviderSettings]
+    ) -> dict[str, OidcProviderSettings]:
+        for name in providers:
+            if not _PROVIDER_NAME.match(name):
+                raise ValueError(
+                    f"OIDC provider name {name!r} must match {_PROVIDER_NAME.pattern}."
+                )
+        return providers
+
+    @model_validator(mode="after")
+    def _google_is_configured(self) -> Self:
+        if bool(self.google_client_id) != bool(self.google_client_secret):
+            raise ValueError("GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET go together.")
+        if self.google_client_id and "google" in self.oidc_providers:
+            raise ValueError("Configure Google with GOOGLE_* or OIDC_PROVIDERS, not both.")
+        return self
+
+    def sign_in_providers(self) -> dict[str, OidcProviderSettings]:
+        """Every configured OIDC provider, Google included."""
+        providers = dict(self.oidc_providers)
+        if self.google_client_id and self.google_client_secret:
+            providers["google"] = OidcProviderSettings(
+                label="Google",
+                issuer=GOOGLE_ISSUER,
+                client_id=self.google_client_id,
+                client_secret=self.google_client_secret,
+                trust_email=True,
+            )
+        return providers
 
     @model_validator(mode="after")
     def _forbid_dev_auth_in_production(self) -> Self:
@@ -170,4 +239,15 @@ class Settings(BaseSettings):
             limit = "ANTHROPIC_TIMEOUT_SECONDS x (ANTHROPIC_MAX_RETRIES + 1)"
         if self.extraction_lease_seconds <= worst_case_call:
             raise ValueError(f"EXTRACTION_LEASE_SECONDS must exceed {limit}.")
+        return self
+
+    @model_validator(mode="after")
+    def _secure_sessions_in_production(self) -> Self:
+        # Last, so the more specific production checks above report first.
+        if self.app_env != "production":
+            return self
+        if not self.session_cookie_secure:
+            raise ValueError("SESSION_COOKIE_SECURE must be true when APP_ENV=production.")
+        if not self.public_base_url.startswith("https://"):
+            raise ValueError("PUBLIC_BASE_URL must use https when APP_ENV=production.")
         return self

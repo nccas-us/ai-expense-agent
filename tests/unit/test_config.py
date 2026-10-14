@@ -19,6 +19,7 @@ def test_reads_values_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AI_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_MODEL", "claude-test-model")
     monkeypatch.setenv("EXPORT_ADAPTER", "none")
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://expenses.example.com")
 
     settings = Settings(_env_file=None)
 

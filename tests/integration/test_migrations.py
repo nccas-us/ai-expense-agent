@@ -29,6 +29,13 @@ APPLICATION_TABLES = {
     "notification_outbox",
     "export_jobs",
     "expense_claim_items",
+    "organizations",
+    "users",
+    "password_credentials",
+    "user_identities",
+    "auth_links",
+    "user_sessions",
+    "oidc_login_requests",
 }
 MUTATION_GUARDS = (
     "audit_events_reject_mutation",

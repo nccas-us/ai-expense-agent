@@ -245,6 +245,7 @@ class TestSettings:
             app_env="production",
             ai_provider="ollama",
             export_adapter="none",
+            public_base_url="https://expenses.example.com",
         )
 
     def test_lease_must_outlive_ollama_timeout(self) -> None:

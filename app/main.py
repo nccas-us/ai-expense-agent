@@ -5,9 +5,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.errors import install_error_handlers
-from app.api.middleware import request_id_middleware
+from app.api.middleware import csrf_middleware, request_id_middleware
 from app.api.routes import (
     approvals,
+    auth,
     expense_assessments,
     expense_categories,
     expense_claims,
@@ -16,11 +17,13 @@ from app.api.routes import (
     me,
     policy_sets,
     receipts,
+    users,
 )
 from app.config import Settings
 from app.integrations.storage.local import LocalFileStorage
 from app.persistence.db import create_db_engine, create_session_factory
 from app.security.authentication import DevTokenAuthenticator
+from app.security.oidc import build_providers
 
 API_PREFIX = "/api/v1"
 
@@ -47,12 +50,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="AI Expense Agent", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved
     app.state.storage = LocalFileStorage(resolved.storage_local_root)
-    # The only Authenticator today; an OIDC implementation replaces it before production.
+    # Bearer tokens are development-only (ADR-007; refused in production). Users sign in with
+    # a password or an OIDC provider and get a session cookie (ADR-020).
     app.state.authenticator = DevTokenAuthenticator(resolved.dev_auth_tokens)
+    app.state.oidc_providers = build_providers(
+        resolved.sign_in_providers(), resolved.oidc_timeout_seconds
+    )
+    # Added innermost first: request IDs are assigned before the CSRF check can answer.
+    app.middleware("http")(csrf_middleware)
     app.middleware("http")(request_id_middleware)
     install_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(me.router, prefix=API_PREFIX)
+    app.include_router(auth.router, prefix=API_PREFIX)
+    app.include_router(users.router, prefix=API_PREFIX)
     app.include_router(receipts.router, prefix=API_PREFIX)
     app.include_router(expense_drafts.router, prefix=API_PREFIX)
     app.include_router(expense_assessments.router, prefix=API_PREFIX)

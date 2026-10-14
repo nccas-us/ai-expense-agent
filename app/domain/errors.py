@@ -160,3 +160,37 @@ class ExportNotConfigured(DomainError):
     """EXPORT_ADAPTER=none: this deployment exports nothing."""
 
     code = "EXPORT_NOT_CONFIGURED"
+
+
+class InvalidCredentials(DomainError):
+    """Wrong email or password, or a locked or inactive account: one answer for all, so a
+    response never reveals which emails have accounts."""
+
+    code = "INVALID_CREDENTIALS"
+
+
+class LinkInvalid(DomainError):
+    """An invitation or password-reset link that is unknown, used, revoked or expired."""
+
+    code = "LINK_INVALID"
+
+
+class UserExists(DomainError):
+    code = "USER_EXISTS"
+
+
+class LastAdmin(DomainError):
+    """The change would leave the organization without an active admin, or lock the caller
+    out of their own admin rights."""
+
+    code = "LAST_ADMIN"
+
+
+class SignInFailed(DomainError):
+    """A third-party sign-in that can't complete; `reason` is a stable code for the UI."""
+
+    code = "SIGN_IN_FAILED"
+
+    def __init__(self, reason: str, message: str = "Sign-in failed.") -> None:
+        super().__init__(message, details={"reason": reason})
+        self.reason = reason
