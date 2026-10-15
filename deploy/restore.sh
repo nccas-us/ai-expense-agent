@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Restore a backup made by deploy/backup.sh (docs/DEPLOYMENT.md §8). REPLACES the current
-# database and receipt files. Run from the repo directory on the server:
+# database and QuickBooks token; receipts stay in S3 (ADR-022). Run from the repo directory:
 #   deploy/restore.sh /var/backups/ai-expense-agent/expense-<stamp>.dump \
 #                     /var/backups/ai-expense-agent/files-<stamp>.tar.gz
 set -euo pipefail
@@ -15,7 +15,7 @@ cd "$(dirname "$0")/.."
 COMPOSE=(docker compose -f docker-compose.prod.yml)
 
 if [[ "${RESTORE_CONFIRM:-}" != "yes" ]]; then
-  read -r -p "This replaces the database and receipt files. Type 'restore' to continue: " answer
+  read -r -p "This replaces the database and the QuickBooks token. Type 'restore' to continue: " answer
   [[ "$answer" == "restore" ]] || { echo "aborted"; exit 1; }
 fi
 
@@ -28,9 +28,9 @@ fi
 "${COMPOSE[@]}" exec -T postgres createdb -U expense expense
 "${COMPOSE[@]}" exec -T postgres pg_restore -U expense -d expense --no-owner --exit-on-error <"$db"
 
-# Receipts and the QuickBooks token, into the worker's volumes (which the API shares).
+# The QuickBooks token, into the worker's volume.
 "${COMPOSE[@]}" run --rm --no-deps -T --entrypoint sh worker \
-  -c 'find /app/var/storage /app/var/qbo -mindepth 1 -delete && tar -C /app/var -xzf -' <"$files"
+  -c 'find /app/var/qbo -mindepth 1 -delete && tar -C /app/var -xzf - qbo' <"$files"
 
 # migrate runs first and brings an older backup up to the current schema.
 "${COMPOSE[@]}" up -d --wait

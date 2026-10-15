@@ -203,6 +203,8 @@ Canonical business records, policies, approvals, audit events, processing metada
 ### Object Storage
 Original receipts and optional derived thumbnails. Database stores immutable object key, content type, size, and hash.
 
+As built (ADR-022): `ObjectStorage` (write-once) with `LocalFileStorage` for development and tests and `S3ObjectStorage` for production (`STORAGE_BACKEND=s3`; write-once enforced by S3 conditional writes). The bucket is private, encrypted and versioned.
+
 ### Cache/Redis
 Not required for initial MVP. Add only if needed for background queue, distributed locks, rate limiting, or caching.
 
@@ -247,7 +249,7 @@ Internet / Corporate Network
 
 The API and worker can initially be the same codebase deployed as separate process commands.
 
-As built (ADR-021, `docs/DEPLOYMENT.md`): one server runs `docker-compose.prod.yml`. Caddy terminates TLS, serves the UI and proxies `/api`; the API and the worker run the same image; a one-shot `migrate` service applies migrations before they start; Postgres runs alongside. Receipts stay on a local volume until the S3 adapter exists, and nightly dumps plus file archives go to S3. The managed shape above (load balancer and WAF, several API instances, RDS with point-in-time recovery) is the next step when one machine is no longer enough.
+As built (ADR-021, `docs/DEPLOYMENT.md`): one server runs `docker-compose.prod.yml`. Caddy terminates TLS, serves the UI and proxies `/api`; the API and the worker run the same image; a one-shot `migrate` service applies migrations before they start; Postgres runs alongside. Receipts are in a versioned S3 bucket (ADR-022), and nightly database dumps go to a separate S3 bucket. The managed shape above (load balancer and WAF, several API instances, RDS with point-in-time recovery) is the next step when one machine is no longer enough.
 
 ## 11. Failure Strategy
 - LLM unavailable: processing enters retry/error state; original receipt remains safe.

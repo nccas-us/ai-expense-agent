@@ -134,7 +134,7 @@ Goal: limited real-user pilot.
 
 Deliverables:
 - OIDC production auth. Done (ADR-020): passwords, Google and any OIDC provider, invitation-only accounts, cookie sessions.
-- Object-storage production adapter.
+- Object-storage production adapter. Done (ADR-022): S3 (write-once with conditional writes), used in production.
 - Malware scanning.
 - Monitoring dashboards/alerts.
 - Backup/restore runbook. Done for the single-server deployment (ADR-021, `docs/DEPLOYMENT.md`): Docker images, production compose, Caddy TLS, backup and restore scripts.

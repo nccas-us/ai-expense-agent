@@ -29,3 +29,7 @@ class ObjectStorage(Protocol):
         """Remove an object if present. Used only to clean up artifacts whose database record
         was never committed; missing keys are not an error."""
         ...
+
+    def check(self) -> bool:
+        """Readiness probe: True when the store is reachable and writable. Never raises."""
+        ...

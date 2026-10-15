@@ -68,7 +68,7 @@ Error codes in use:
 Process liveness. Never touches dependencies. `200 {"status": "ok"}`.
 
 ### GET `/ready` (implemented)
-`200 {"status": "ready", "checks": {"database": "ok"}}`, or `503` with `"not_ready"` and the failing check marked `"error"`. Bounded by `DATABASE_CONNECT_TIMEOUT_SECONDS`.
+`200 {"status": "ready", "checks": {"database": "ok", "storage": "ok"}}`, or `503` with `"not_ready"` and the failing check marked `"error"`. Bounded by `DATABASE_CONNECT_TIMEOUT_SECONDS` and, for S3 storage, `S3_TIMEOUT_SECONDS`. The storage check is a writable root (local files) or `HeadBucket` (S3, ADR-022).
 
 ## 3a. Sign-in and session (implemented, ADR-020)
 Browsers authenticate with an HttpOnly session cookie set by the endpoints below. Development and tests may send `Authorization: Bearer <DEV_AUTH_TOKENS token>` instead (ADR-007; refused in production). A request with a bearer token is judged on it alone. Cookie-authenticated `POST`/`PUT`/`PATCH`/`DELETE` requests, and every `POST /auth/...`, need the header `X-CSRF-Protection: 1` (`403 CSRF_HEADER_REQUIRED`). Sign-in responses send `Cache-Control: no-store`.

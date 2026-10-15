@@ -16,5 +16,17 @@ services:
       timeout: 3s
       retries: 10
 
+  # Optional S3-compatible server for STORAGE_BACKEND=s3 in development and `pytest -m s3_live`
+  # (ADR-022): docker compose --profile s3 up -d. Accepts any access key; data is kept in a volume.
+  s3:
+    image: chrislusf/seaweedfs:4.48
+    profiles: ["s3"]
+    command: ["server", "-s3", "-dir=/data"]
+    ports:
+      - "${S3_PORT:-58333}:8333"
+    volumes:
+      - s3data:/data
+
 volumes:
   pgdata:
+  s3data:

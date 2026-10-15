@@ -134,7 +134,7 @@ Examples:
 
 ## 5. Data Protection
 - TLS 1.2+ in production, preferably current platform defaults.
-- Encryption at rest via database/object-storage platform.
+- Encryption at rest via database/object-storage platform. Receipts (ADR-022): a private, versioned S3 bucket; every upload also requests SSE (`AES256`, or KMS with a configured key). The instance role can put, get and delete objects and list the bucket, nothing else; access keys are never configured or stored.
 - Backups encrypted and access controlled.
 - Card/payment hints masked; do not store full PAN unless a separately reviewed PCI-compliant requirement is introduced.
 - Single-server deployment (ADR-021): Caddy serves TLS (Let's Encrypt) with HSTS, a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`. Only ports 80 and 443 are open; Postgres and the API listen on the internal compose network only. Containers run as a non-root user. Disk encryption comes from the encrypted EBS volume; backups are written owner-only and uploaded with S3 server-side encryption to a private bucket. Secrets are in a mode-600 `.env` on the server, never in images (`.dockerignore`) or git. The proxy's access log omits OAuth `code`/`state` parameters and all headers, and uvicorn's access log is off.

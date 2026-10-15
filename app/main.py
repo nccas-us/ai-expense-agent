@@ -20,7 +20,7 @@ from app.api.routes import (
     users,
 )
 from app.config import Settings
-from app.integrations.storage.local import LocalFileStorage
+from app.integrations.storage.factory import build_storage
 from app.persistence.db import create_db_engine, create_session_factory
 from app.security.authentication import DevTokenAuthenticator
 from app.security.oidc import build_providers
@@ -49,7 +49,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(title="AI Expense Agent", version="0.1.0", lifespan=lifespan)
     app.state.settings = resolved
-    app.state.storage = LocalFileStorage(resolved.storage_local_root)
+    app.state.storage = build_storage(resolved)
     # Bearer tokens are development-only (ADR-007; refused in production). Users sign in with
     # a password or an OIDC provider and get a session cookie (ADR-020).
     app.state.authenticator = DevTokenAuthenticator(resolved.dev_auth_tokens)

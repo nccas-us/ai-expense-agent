@@ -404,3 +404,24 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - No per-IP rate limiting (stock Caddy lacks it) and no external alerting; `docs/DEPLOYMENT.md` lists both as steps before a public pilot.
 - Python dependencies are resolved at build time within the `pyproject.toml` ranges, so two builds of the same commit can differ; a lock file would fix that.
 - `docs/DEPLOYMENT.md` is the runbook (AWS resources, setup, backups, restore, updates, limits).
+
+## ADR-022 — Receipts in S3-compatible object storage
+**Status:** Accepted (2026-10-15). Supersedes the "receipts stay on local disk" part of ADR-021.
+
+**Context:** Phase 8 calls for a production object-storage adapter. On the single server (ADR-021) receipts sat on a Docker volume, so losing the instance meant relying on the nightly archive, and moving to several servers was blocked. The user chose S3 for production receipts.
+
+**Decision:**
+- **`S3ObjectStorage`** (`app/integrations/storage/s3.py`, boto3) implements the existing `ObjectStorage` port. `STORAGE_BACKEND=local|s3` selects the adapter through `build_storage(settings)`, used by both the API and the worker. Settings: `S3_BUCKET`, `S3_PREFIX`, `S3_REGION`, `S3_ENDPOINT_URL` (S3-compatible servers only), `S3_SERVER_SIDE_ENCRYPTION` (`AES256` by default, `aws:kms` with `S3_KMS_KEY_ID`, empty for servers without SSE), `S3_TIMEOUT_SECONDS`.
+- **Write-once is enforced by S3**, with `If-None-Match: *` on every `PutObject`: an existing key is refused (`412` → `ObjectAlreadyExists`) without a check-then-write race. Keys keep the local adapter's safety check.
+- **Credentials never pass through Settings**: boto3's default chain supplies them (the EC2 instance role in production, `AWS_*` variables for a local server). Errors carry only the S3 error code and HTTP status, never the bucket, key or message.
+- **Readiness** (`GET /ready`) now also checks storage (`HeadBucket` for S3, a writable root for local files), so a missing bucket or lost permission shows up in health checks.
+- **Production** (`docker-compose.prod.yml`) uses `STORAGE_BACKEND=s3` and requires `S3_BUCKET` and `AWS_REGION`; the receipts volume is gone. The bucket is private, encrypted and versioned; the instance role may put, get and delete objects in it and list it, nothing else (`docs/DEPLOYMENT.md` §1). The metadata hop limit must be 2 so containers can reach the role's credentials.
+- **Backups** (`deploy/backup.sh`) now cover the database and the QuickBooks token only; receipts are protected by bucket versioning (optionally cross-region replication).
+- **Tests:** moto's in-process S3 for the adapter (`tests/unit/test_s3_storage.py`); an opt-in live test against a real S3-compatible server (`S3_LIVE=1 pytest -m s3_live`) that also uploads through the API, runs extraction and reads the receipt back. `docker compose --profile s3 up -d` starts a local SeaweedFS server for it (MinIO no longer publishes images).
+
+**Why:** S3 gives durability and versioning the single server can't, keeps receipts out of the instance's blast radius, and is the prerequisite for running more than one API or worker. Conditional writes keep the evidence guarantee the local adapter had.
+
+**Consequences:**
+- The local adapter stays the default for development and tests.
+- Restoring an old database dump leaves newer receipts in the bucket, unreferenced; versioning, not the dump, is how a deleted receipt comes back.
+- Receipts are served through the API (`GET /receipts/{id}/content`, hash-checked), not presigned URLs, so authorization stays in one place.

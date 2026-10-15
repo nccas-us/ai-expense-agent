@@ -4,7 +4,8 @@ from fastapi import APIRouter, Depends, Response, status
 from pydantic import BaseModel
 from sqlalchemy import Engine
 
-from app.api.dependencies import get_engine
+from app.api.dependencies import get_engine, get_storage
+from app.integrations.storage.base import ObjectStorage
 from app.persistence.db import database_is_reachable
 
 router = APIRouter(tags=["health"])
@@ -31,9 +32,14 @@ def health() -> HealthResponse:
     "/ready",
     responses={status.HTTP_503_SERVICE_UNAVAILABLE: {"model": ReadinessResponse}},
 )
-def ready(response: Response, engine: Annotated[Engine, Depends(get_engine)]) -> ReadinessResponse:
+def ready(
+    response: Response,
+    engine: Annotated[Engine, Depends(get_engine)],
+    storage: Annotated[ObjectStorage, Depends(get_storage)],
+) -> ReadinessResponse:
     checks: dict[str, CheckStatus] = {
         "database": "ok" if database_is_reachable(engine) else "error",
+        "storage": "ok" if storage.check() else "error",
     }
     if all(result == "ok" for result in checks.values()):
         return ReadinessResponse(status="ready", checks=checks)

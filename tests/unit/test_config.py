@@ -103,3 +103,34 @@ def test_lease_must_outlive_worst_case_provider_call() -> None:
         anthropic_max_retries=2,
         extraction_lease_seconds=301,
     )
+
+
+def test_storage_defaults_to_local_files() -> None:
+    assert Settings(_env_file=None, database_url=DB_URL).storage_backend == "local"
+
+
+def test_s3_storage_needs_a_bucket() -> None:
+    with pytest.raises(ValidationError, match="S3_BUCKET"):
+        Settings(_env_file=None, database_url=DB_URL, storage_backend="s3")
+
+
+def test_kms_key_needs_kms_encryption() -> None:
+    with pytest.raises(ValidationError, match="S3_KMS_KEY_ID"):
+        Settings(
+            _env_file=None,
+            database_url=DB_URL,
+            storage_backend="s3",
+            s3_bucket="receipts-prod",
+            s3_kms_key_id="alias/receipts",
+        )
+
+
+@pytest.mark.parametrize("field", [{"s3_bucket": "Bad_Bucket"}, {"s3_prefix": "/receipts"}])
+def test_rejects_malformed_s3_names(field: dict[str, str]) -> None:
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, database_url=DB_URL, **field)  # type: ignore[arg-type]
+
+
+def test_empty_server_side_encryption_sends_no_header() -> None:
+    settings = Settings(_env_file=None, database_url=DB_URL, s3_server_side_encryption="")
+    assert settings.s3_server_side_encryption is None
