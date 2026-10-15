@@ -1,0 +1,25 @@
+# Keep secrets, receipts and local tooling out of the build context (and so out of images).
+.env
+.env.*
+deploy/*.env
+var/
+storage/
+tests/temp/
+.git/
+.github/
+.venv/
+venv/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+web/node_modules/
+web/dist/
+web/test-results/
+web/playwright-report/
+.vscode/
+.idea/

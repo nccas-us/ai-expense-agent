@@ -1,0 +1,58 @@
+# Single-server production proxy (ADR-021). Caddy gets and renews the TLS certificate for
+# DOMAIN from Let's Encrypt, serves the UI and forwards /api to the API container, so the UI
+# and the API share one origin (no CORS, ADR-018).
+{
+	email {$ACME_EMAIL}
+	# No admin API: the configuration only changes by rebuilding the image.
+	admin off
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+		# Receipts are shown from blob: URLs (<img> and, for PDFs, <object>).
+		Content-Security-Policy "default-src 'self'; img-src 'self' blob:; object-src blob:; frame-src blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+		-Server
+	}
+
+	# Access log on stdout. OAuth callbacks carry the authorization code and state in the query
+	# string, and request headers carry the session cookie: neither is written (SECURITY §7).
+	log {
+		output stdout
+		format filter {
+			request>uri query {
+				delete code
+				delete state
+			}
+			request>headers delete
+			resp_headers delete
+		}
+	}
+
+	handle /api/* {
+		# Uploads are capped at MAX_UPLOAD_BYTES (10 MiB) by the API; this bounds what reaches it.
+		request_body {
+			max_size 12MB
+		}
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /srv
+		# Hashed bundle files never change; everything else (index.html under any route) must be
+		# revalidated, so an update reaches browsers on their next visit.
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+		@pages not path /assets/*
+		header @pages Cache-Control "no-cache"
+		# Client-side routes (/claims/..., /invite, /reset) all load the app.
+		try_files {path} /index.html
+		file_server
+	}
+}

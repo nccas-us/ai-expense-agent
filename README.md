@@ -78,6 +78,7 @@ Audit trail + status
 - `docs/SECURITY.md` — security/privacy/authorization requirements.
 - `docs/TESTING_EVALUATION.md` — software tests and AI evaluation strategy.
 - `docs/ROADMAP.md` — phased implementation plan.
+- `docs/DEPLOYMENT.md` — production deployment on a single AWS server (Docker Compose, TLS, backups).
 - `docs/DECISIONS.md` — architecture decision log.
 
 ## Quickstart
@@ -158,6 +159,9 @@ Use `--org-id 00000000-0000-4000-8000-000000000001` to join the sample developme
 Other OpenID Connect providers (Microsoft Entra ID, Okta, Auth0, Keycloak, ...) go in `OIDC_PROVIDERS` (see `.env.example`). Unless marked `trust_email`, users link them from **My account** before using them to sign in.
 
 API docs are served at `http://localhost:8000/docs`. `CLAUDE.md` has the full command reference.
+
+### Deploying
+`docs/DEPLOYMENT.md` deploys everything to one server (an AWS EC2 instance): `cp deploy/production.env.example .env`, fill it in, then `docker compose -f docker-compose.prod.yml up -d --build --wait`. Caddy gets the HTTPS certificate, migrations run automatically, and `deploy/backup.sh` / `deploy/restore.sh` handle backups.
 
 ## Product Positioning
 This is not intended to replace a full ERP. It is an **AI-native expense workflow layer** that can integrate with ERP/accounting platforms such as ERPNext/Frappe, QuickBooks, or other enterprise systems through adapters.

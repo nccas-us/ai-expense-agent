@@ -137,7 +137,7 @@ Deliverables:
 - Object-storage production adapter.
 - Malware scanning.
 - Monitoring dashboards/alerts.
-- Backup/restore runbook.
+- Backup/restore runbook. Done for the single-server deployment (ADR-021, `docs/DEPLOYMENT.md`): Docker images, production compose, Caddy TLS, backup and restore scripts.
 - Privacy/security review.
 - Evaluation and human-override dashboards.
 - Rate limits and operational limits.

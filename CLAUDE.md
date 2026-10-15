@@ -3,7 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Current Repository State
-**Phases 0–7 are implemented (2026-10-14).** The real-model extraction baseline is in `evals/baselines/`; compare against it (`--baseline`) after any prompt, schema or model change. Categorization and duplicate detection have no evaluation sets yet. Phase 8 (pilot hardening) has started: sign-in with passwords, Google and other OIDC providers is built (ADR-020). What exists today:
+**Phases 0–7 are implemented (2026-10-14).** The real-model extraction baseline is in `evals/baselines/`; compare against it (`--baseline`) after any prompt, schema or model change. Categorization and duplicate detection have no evaluation sets yet. Phase 8 (pilot hardening) has started: sign-in with passwords, Google and other OIDC providers is built (ADR-020), and so is a single-server production deployment (ADR-021, `docs/DEPLOYMENT.md`). What exists today:
 - `app/main.py`: the `create_app(settings)` factory. Settings, DB engine, session factory, storage and authenticator live on `app.state` (no module globals); dependencies in `app/api/dependencies.py` read from there.
 - Web UI (ADR-018): `web/` (React 19 + TypeScript + Vite, no component library). A thin client: no business rules, every action authorized by the API, same origin as the API (Vite proxies `/api` in development; no CORS). Pages in `web/src/pages/`, API client and types in `web/src/api/`. Development sign-in with `DEV_AUTH_TOKENS` tokens held in `sessionStorage`.
 - Endpoints: `/health`, `/ready`, `GET /me`, `GET /auth/config`, `POST /auth/login|logout|password`, `POST /auth/links/inspect|complete`, `GET /auth/oidc/{provider}/start|callback`, `GET|POST /users`, `PATCH /users/{id}`, `POST /users/{id}/invitation|password-reset`, `GET /expense-drafts`, `GET /receipts/{id}/content`, `POST /receipts`, `GET /receipts/{id}`, `GET /receipts/{id}/extraction`, `GET /processing-jobs/{id}`, `GET|PATCH /expense-drafts/{id}`, `GET|POST /expense-categories`, `PATCH /expense-categories/{id}`, `GET|POST /merchant-category-mappings`, `DELETE /merchant-category-mappings/{id}`, `POST /expense-drafts/{id}/assessments`, `GET /expense-drafts/{id}/assessment`, `GET|POST /policy-sets`, `GET /policy-sets/{id}`, `POST /policy-sets/{id}/validate`, `POST /policy-sets/{id}/activate`, `POST|PATCH|DELETE /claims[/{id}]`, `POST /claims/{id}/items`, `DELETE /claims/{id}/items/{draft_id}`, `POST /claims/{id}/submit`, `GET /claims/{id}/items/{draft_id}/assessment`, `GET /claims`, `GET /claims/{id}`, `GET /claims/{id}/audit-events`, `GET /approvals/inbox`, `POST /approval-requests/{id}/approve|reject|request-info`, `GET /approver-assignments`, `PUT|DELETE /approver-assignments/{employee_user_id}`, `POST /claims/{id}/export`, `GET /export-jobs/{id}`, all under `/api/v1`. `docs/API_SPEC.md` marks what's implemented and lists the error codes.
@@ -23,10 +23,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Policy, duplicates, decision (ADR-014): pure domain code in `app/domain/policies/rules.py` (strict rule schemas, one evaluator per `rule_type`; nothing from configuration is executed), `app/domain/expenses/duplicates.py` and `app/domain/expenses/decisions.py` (`decide` takes no model output, so the LLM can't override a `FAIL`). Rules fail safe: a missing input or uncovered currency is `WARN`, never `PASS`; an AI-sourced category always means `REVIEW`. `app/services/policy_sets.py` (immutable versions, one `ACTIVE` per org, advisory lock per org) and `app/services/expense_assessments.py` (synchronous, appends immutable `expense_assessments` + `policy_rule_results` + `duplicate_findings`). New rule types need a schema, an evaluator, the `RuleType` check constraint and boundary tests.
 - Evaluation: `evals/` (not shipped in the wheel). Synthetic receipts in `evals/receipts_v1.json` are rendered to PDFs at run time; never commit receipt binaries there.
 - Alembic head is `0009`. `migrations/env.py` imports `app.persistence.models`, so new models must be re-exported from `app/persistence/models/__init__.py`. Keep identifiers ≤ 63 characters (Postgres limit). Autogenerate can't produce triggers or functions; add them by hand.
+- Deployment (ADR-021): `Dockerfile` (targets `app` and `proxy`), `docker-compose.prod.yml` (Caddy, `migrate`, API, worker, Postgres), `deploy/Caddyfile`, `deploy/production.env.example`, `deploy/backup.sh`, `deploy/restore.sh`. Production-only values are fixed in the compose file. Keep `.dockerignore` excluding `.env*` and `var/`. A new setting may need a line in `deploy/production.env.example`; a new external host the UI loads from needs the CSP in the Caddyfile.
 - Not yet built: MFA, emailed invitations and self-service password reset (no email channel), user pickers on the approver screen (it takes raw user IDs), duplicate comparison against claims and duplicate dismissal, a real notification channel, categorization and duplicate evaluation sets, a retry endpoint for `FAILED` jobs (`POST /receipts/{id}/process`), PDF page limits, users/organizations tables (IDs aren't FKs yet), malware scanning, and department-based routing. Drafts exist only for extractions made after migration 0004 (no backfill).
 
 Local gotchas:
 - Docker Postgres is on host port **55432** because this machine already runs local Postgres servers on 5432 and 5433.
+- AVG antivirus intercepts HTTPS, including inside `docker build` (pip and npm fail with certificate errors). To build the production images locally, use a scratch copy whose Dockerfile adds the AVG root certificate (`PIP_CERT`, `NODE_EXTRA_CA_CERTS`); never commit that. Git Bash also rewrites container paths such as `/app/var` in `docker compose exec` arguments: set `MSYS_NO_PATHCONV=1`.
 - AVG antivirus intercepts HTTPS. The venv's upgraded pip (≥ 24.2) uses the Windows trust store; a fresh venv's bundled pip needs `--use-feature=truststore` for its first `pip install --upgrade pip`.
 - On Windows, killing a `uvicorn --reload` parent process leaves its worker running on the port and serving **stale code**. If responses don't match the code (for example a bare `{"detail":"Not Found"}` instead of the error envelope), find leftover `spawn_main` python processes and stop them.
 - `.env` is read only at startup; `--reload` watches `.py` files only. Restart the server (and worker) after editing `.env`.
@@ -123,6 +125,7 @@ ai-expense-agent/
 ├── .env.example
 ├── docker-compose.yml
 ├── docker/postgres/init.sql   # creates expense_test DB
+├── Dockerfile, docker-compose.prod.yml, deploy/   # production (ADR-021)
 ├── alembic.ini
 ├── migrations/              # Alembic env + versions/
 ├── .github/workflows/ci.yml
@@ -291,6 +294,12 @@ npx vite build                    # production bundle in web/dist
 npx playwright install chromium   # once, for the e2e test
 npm run e2e                       # opt-in; needs API + `AI_PROVIDER=mock python -m app.worker` + npm run dev
 
+# production (docs/DEPLOYMENT.md; ADR-021). Verified 2026-10-14 against a local copy with DOMAIN=localhost
+docker compose -f docker-compose.prod.yml up -d --build --wait     # needs a production .env (deploy/production.env.example)
+docker compose -f docker-compose.prod.yml exec api python -m app.cli bootstrap-admin --org-name ... --email ... --name ...
+bash deploy/backup.sh                                              # dump + receipt archive; BACKUP_DIR, BACKUP_S3_URI
+bash deploy/restore.sh <expense-*.dump> <files-*.tar.gz>           # replaces DB and files (RESTORE_CONFIRM=yes skips the prompt)
+
 # tests
 pytest                                              # Postgres tests auto-skip if DB is down
 REQUIRE_POSTGRES=1 pytest                           # fail instead of skip (CI sets this)
@@ -333,4 +342,5 @@ These are deliberately not auto-imported, to keep session context small. Read th
 - `docs/SECURITY.md` — threat model, roles, logging rules.
 - `docs/TESTING_EVALUATION.md` — test pyramid, AI eval metrics, CI gates.
 - `docs/ROADMAP.md` — phases and exit criteria.
+- `docs/DEPLOYMENT.md` — single-server production runbook (AWS, Compose, TLS, backups, restore).
 - `docs/DECISIONS.md` — ADR log (append-only).

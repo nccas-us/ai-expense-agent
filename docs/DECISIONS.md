@@ -383,3 +383,24 @@ Use this file for concise ADR-style records. Do not rewrite past decisions silen
 - Development sessions over plain http rely on browsers allowing Secure cookies on localhost (current Chrome, Edge and Firefox do).
 - `PUBLIC_BASE_URL` must match the host the browser uses (localhost and 127.0.0.1 are different sites), and each provider needs `{PUBLIC_BASE_URL}/api/v1/auth/oidc/{name}/callback` registered as a redirect URI.
 
+## ADR-021 — Production deployment on a single server with Docker Compose
+**Status:** Accepted (2026-10-14)
+
+**Context:** The application needs a first production home for a pilot. The user asked for a deployment kit for a single AWS server, after comparing it with a managed AWS setup (Fargate, a load balancer, RDS; several times the cost) and with Vercel, which can host the UI but not the long-running worker. There was no Dockerfile, no production compose file, no TLS termination and no backup procedure.
+
+**Decision:**
+- **One EC2 instance runs everything with Docker Compose** (`docker-compose.prod.yml`): Caddy, the API, the worker, a one-shot migration service and Postgres 16. One `Dockerfile` builds two images: `app` (Python 3.12 slim, non-root user, the API by default and the worker or `alembic` by command) and `proxy` (Caddy with the built UI). Base images are pinned to exact versions. The images are built on the server from the checked-out commit; there is no registry.
+- **Caddy terminates TLS** with an automatically renewed Let's Encrypt certificate, serves the UI and proxies `/api/*`, keeping one origin (ADR-018). It sets HSTS, a strict Content-Security-Policy (scripts, styles and fonts only from the site; receipts from `blob:`), `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`, and limits request bodies to 12 MB. Its access log drops the `code` and `state` query parameters and all request and response headers; uvicorn's access log is off, because OAuth callbacks carry the code in the query string.
+- **Migrations run before every start:** `migrate` runs `alembic upgrade head`, and the API and worker depend on its successful completion.
+- **Least privilege between containers:** only Caddy publishes ports; Postgres and the API are reachable only on the compose network. The API's `ANTHROPIC_API_KEY` is blanked (only the worker calls the model, ADR-009). The QuickBooks token volume is mounted only in the worker.
+- **Receipts stay on local disk** (`LocalFileStorage` on a named volume) on an encrypted EBS volume, instead of S3, until the S3 adapter exists. Both the API and the worker mount it.
+- **Backups:** `deploy/backup.sh` (nightly from cron) writes a `pg_dump` custom-format dump and an archive of the receipt files and QuickBooks token, owner-only, optionally uploaded to S3 with server-side encryption; daily EBS snapshots are a second copy. `deploy/restore.sh` stops the writers, recreates the database from a dump, replaces the files and restarts (migrations bring an old backup up to date). Both were run against a local copy of the stack, including a full restore.
+- **Configuration** comes from `.env` on the server (from `deploy/production.env.example`, mode 600). The compose file fixes the production-only values (`APP_ENV=production`, the database URL built from `POSTGRES_PASSWORD`, `PUBLIC_BASE_URL=https://$DOMAIN`, secure cookies, storage paths), so they can't be set inconsistently.
+
+**Why:** It is the cheapest setup that is still production-shaped (about $30–40 a month, likely covered by nonprofit credits), and it needs no code changes: the API, worker and storage run exactly as they do in development. Compose keeps the topology in one reviewed file, and the existing production checks in `Settings` stop a misconfigured stack from starting.
+
+**Consequences:**
+- A single instance and availability zone: an outage lasts until the instance recovers or is rebuilt, and an update restarts the containers briefly. Moving to RDS and Fargate later requires the S3 storage adapter.
+- No per-IP rate limiting (stock Caddy lacks it) and no external alerting; `docs/DEPLOYMENT.md` lists both as steps before a public pilot.
+- Python dependencies are resolved at build time within the `pyproject.toml` ranges, so two builds of the same commit can differ; a lock file would fix that.
+- `docs/DEPLOYMENT.md` is the runbook (AWS resources, setup, backups, restore, updates, limits).
