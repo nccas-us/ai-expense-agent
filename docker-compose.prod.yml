@@ -1,0 +1,110 @@
+# Single-server production stack (ADR-021, docs/DEPLOYMENT.md). On the server:
+#   cp deploy/production.env.example .env      # then fill it in; .env is gitignored
+#   docker compose -f docker-compose.prod.yml up -d --build --wait
+# Only Caddy publishes ports (80, 443). Postgres and the API are reachable only inside the
+# compose network.
+
+x-app: &app
+  build:
+    context: .
+    target: app
+  image: ai-expense-agent-app:latest
+  restart: unless-stopped
+  env_file: .env
+  environment: &app-env
+    APP_ENV: production
+    # Built here so the password is set in one place (.env). Use a hex password: it goes into
+    # a URL unescaped.
+    DATABASE_URL: postgresql+psycopg://expense:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/expense
+    PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in .env}
+    SESSION_COOKIE_SECURE: "true"
+    STORAGE_LOCAL_ROOT: /app/var/storage
+    QBO_TOKEN_STORE_PATH: /app/var/qbo/refresh_token
+  logging: &logging
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "5"
+
+services:
+  postgres:
+    image: postgres:16.15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: expense
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: expense
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U expense -d expense"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  # Applies migrations, then exits; the API and the worker start only after it succeeds.
+  migrate:
+    <<: *app
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      # Only the worker calls the model provider (least privilege, ADR-009).
+      ANTHROPIC_API_KEY: ""
+    volumes:
+      - receipts:/app/var/storage
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "app.worker"]
+    # SIGTERM lets the worker finish its current job; give a model call time to return.
+    stop_grace_period: 2m
+    healthcheck:
+      disable: true
+    volumes:
+      - receipts:/app/var/storage
+      - qbo:/app/var/qbo
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  proxy:
+    build:
+      context: .
+      target: proxy
+    image: ai-expense-agent-proxy:latest
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in .env}
+    volumes:
+      # Certificates and the ACME account; losing them means re-issuing (rate-limited).
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  pgdata:
+  receipts:
+  qbo:
+  caddy-data:
+  caddy-config:

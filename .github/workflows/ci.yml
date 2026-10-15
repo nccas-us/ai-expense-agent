@@ -57,3 +57,14 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npx vite build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The production images (ADR-021) must keep building; nothing is pushed.
+      - run: docker build --target app -t ai-expense-agent-app:ci .
+      - run: docker build --target proxy -t ai-expense-agent-proxy:ci .
+      - run: docker run --rm ai-expense-agent-app:ci python -c "import app.main, app.worker"
+      - run: docker run --rm --entrypoint caddy -e DOMAIN=example.org -e ACME_EMAIL=ci@example.org ai-expense-agent-proxy:ci validate --config /etc/caddy/Caddyfile
+      - run: touch .env && POSTGRES_PASSWORD=ci DOMAIN=example.org ACME_EMAIL=ci@example.org docker compose -f docker-compose.prod.yml config --quiet

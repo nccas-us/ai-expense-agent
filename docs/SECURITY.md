@@ -137,6 +137,7 @@ Examples:
 - Encryption at rest via database/object-storage platform.
 - Backups encrypted and access controlled.
 - Card/payment hints masked; do not store full PAN unless a separately reviewed PCI-compliant requirement is introduced.
+- Single-server deployment (ADR-021): Caddy serves TLS (Let's Encrypt) with HSTS, a Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff` and `Referrer-Policy: no-referrer`. Only ports 80 and 443 are open; Postgres and the API listen on the internal compose network only. Containers run as a non-root user. Disk encryption comes from the encrypted EBS volume; backups are written owner-only and uploaded with S3 server-side encryption to a private bucket. Secrets are in a mode-600 `.env` on the server, never in images (`.dockerignore`) or git. The proxy's access log omits OAuth `code`/`state` parameters and all headers, and uvicorn's access log is off.
 
 ## 6. LLM Data Handling
 Implemented (ADR-009, ADR-010):
@@ -188,6 +189,6 @@ Avoid:
 - Threat model reviewed.
 - File scanning implemented or accepted with documented risk.
 - Secret management configured.
-- Backup/restore tested.
+- Backup/restore tested. The scripts (`deploy/backup.sh`, `deploy/restore.sh`) were run against a local copy of the production stack; repeat on the real server before the pilot (`docs/DEPLOYMENT.md` §8).
 - LLM provider privacy/configuration reviewed.
 - No real financial payment capability without a separate security review.

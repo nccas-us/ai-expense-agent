@@ -247,6 +247,8 @@ Internet / Corporate Network
 
 The API and worker can initially be the same codebase deployed as separate process commands.
 
+As built (ADR-021, `docs/DEPLOYMENT.md`): one server runs `docker-compose.prod.yml`. Caddy terminates TLS, serves the UI and proxies `/api`; the API and the worker run the same image; a one-shot `migrate` service applies migrations before they start; Postgres runs alongside. Receipts stay on a local volume until the S3 adapter exists, and nightly dumps plus file archives go to S3. The managed shape above (load balancer and WAF, several API instances, RDS with point-in-time recovery) is the next step when one machine is no longer enough.
+
 ## 11. Failure Strategy
 - LLM unavailable: processing enters retry/error state; original receipt remains safe.
 - Invalid LLM output: schema rejection + bounded retry, then human review.
