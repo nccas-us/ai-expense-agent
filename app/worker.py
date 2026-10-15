@@ -19,7 +19,7 @@ from app.domain.expenses.categories import DEFAULT_CATEGORIZATION
 from app.domain.receipts.extraction import DEFAULT_EXTRACTION_VALIDATION
 from app.integrations.accounting.factory import build_export_adapter
 from app.integrations.notifications.log import LogNotifier
-from app.integrations.storage.local import LocalFileStorage
+from app.integrations.storage.factory import build_storage
 from app.persistence.db import create_db_engine, create_session_factory
 from app.services.categorization import CategorizationJobPolicy, ExpenseCategorizationJobRunner
 from app.services.claim_exports import ExportJobPolicy, ExportJobRunner
@@ -43,7 +43,7 @@ def build_runners(settings: Settings) -> list[JobRunner]:
     # Both job types share the AI job settings: same provider, same timeouts.
     extraction = ReceiptExtractionJobRunner(
         session_factory=session_factory,
-        storage=LocalFileStorage(settings.storage_local_root),
+        storage=build_storage(settings),
         extractor=ReceiptExtractor(provider),
         policy=ExtractionJobPolicy(
             max_attempts=settings.extraction_max_attempts,

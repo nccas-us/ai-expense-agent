@@ -21,7 +21,10 @@ def test_ready_returns_503_when_database_unreachable(client: TestClient) -> None
     response = client.get("/api/v1/ready")
 
     assert response.status_code == 503
-    assert response.json() == {"status": "not_ready", "checks": {"database": "error"}}
+    assert response.json() == {
+        "status": "not_ready",
+        "checks": {"database": "error", "storage": "ok"},
+    }
 
 
 @pytest.fixture
@@ -49,7 +52,10 @@ def test_ready_returns_503_promptly_when_database_hangs(silent_tcp_port: int) ->
         elapsed = time.monotonic() - started
 
     assert response.status_code == 503
-    assert response.json() == {"status": "not_ready", "checks": {"database": "error"}}
+    assert response.json() == {
+        "status": "not_ready",
+        "checks": {"database": "error", "storage": "ok"},
+    }
     assert elapsed < 5
 
 
@@ -60,7 +66,27 @@ def test_ready_returns_200_when_database_reachable(postgres_url: str) -> None:
         response = client.get("/api/v1/ready")
 
     assert response.status_code == 200
-    assert response.json() == {"status": "ready", "checks": {"database": "ok"}}
+    assert response.json() == {
+        "status": "ready",
+        "checks": {"database": "ok", "storage": "ok"},
+    }
+
+
+@pytest.mark.postgres
+def test_ready_returns_503_when_storage_unavailable(postgres_url: str) -> None:
+    settings = Settings(app_env="test", database_url=postgres_url)
+    app = create_app(settings)
+    app.state.storage = _UnavailableStorage()
+    with TestClient(app) as client:
+        response = client.get("/api/v1/ready")
+
+    assert response.status_code == 503
+    assert response.json()["checks"] == {"database": "ok", "storage": "error"}
+
+
+class _UnavailableStorage:
+    def check(self) -> bool:
+        return False
 
 
 def test_generates_request_id_when_absent(client: TestClient) -> None:

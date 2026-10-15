@@ -11,7 +11,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - Errors: raise a `DomainError` subclass from `app/domain/errors.py` (stable `code`); `app/api/errors.py` maps it to an HTTP status and the API_SPEC §2 envelope. A new error type needs an entry in `_STATUS_BY_ERROR`, or it returns 500.
 - Auth (ADR-020): `get_principal` -> `Principal` (user, org, roles), from the HttpOnly session cookie (`app/services/sign_in.py`, sessions checked against `user_sessions` on every request) or, in development and tests, a `DEV_AUTH_TOKENS` bearer token (`DevTokenAuthenticator`, ADR-007). Users, invitations, roles and reset links: `app/services/users.py` (`/users`, admin). Passwords: Argon2id (`app/security/passwords.py`). OIDC (Google via `GOOGLE_CLIENT_ID/SECRET`, others via `OIDC_PROVIDERS`): `app/security/oidc.py`, code flow + PKCE. `csrf_middleware` requires `X-CSRF-Protection: 1` on cookie-authenticated writes and sign-in POSTs. Never log or audit a password, token, code or link. First admin: `python -m app.cli bootstrap-admin`. Access rules live in `app/security/authorization.py`; unauthorized reads return `NotFound`, never 403.
 - Audit: write an `AuditEvent` in the **same transaction** as the state change. The table is append-only, enforced by a DB trigger, so tests that need a clean slate use `TRUNCATE`.
-- Storage: `ObjectStorage` protocol (write-once) with `LocalFileStorage` under `var/storage/` (gitignored). The upload flow writes the artifact first, then commits the DB rows, and deletes the artifact if the commit fails (ADR-008).
+- Storage (ADR-022): `ObjectStorage` protocol (write-once, plus `check()` for readiness), built by `app/integrations/storage/factory.py` from `STORAGE_BACKEND`: `LocalFileStorage` under `var/storage/` (gitignored; development and tests) or `S3ObjectStorage` (`s3.py`, the only module that imports boto3; `If-None-Match: *` makes S3 refuse overwrites; credentials only from boto3's default chain; production). The upload flow writes the artifact first, then commits the DB rows, and deletes the artifact if the commit fails (ADR-008).
 - AI boundary (ADR-009): `app/ai/providers/` holds the provider port (`base.py`, sync), `claude.py` (the only module that imports `anthropic`; default model `claude-haiku-5-5`, ADR-012), `ollama.py` (local models, ADR-011; single-page PDFs rendered to PNG by `rasterize.py`) and `mock.py`. `app/ai/extractor.py` is the single place model output is validated (`app/ai/schemas.py`, strict Pydantic, card numbers redacted during validation). Deterministic checks live in `app/domain/receipts/extraction.py` (`assess_extraction`, versioned config). Money is `app/domain/money.py` (`Decimal` + ISO-4217).
 - Prompt: `app/ai/prompts/receipt_extraction.py`. Changing the prompt, instruction or schema breaks `tests/unit/test_prompts.py` on purpose: bump `PROMPT_VERSION`, re-run the evaluation, then update the pinned fingerprint.
 - Worker (ADR-010): `app/worker.py` runs `app/services/extraction.py`, which claims `processing_jobs` with `FOR UPDATE SKIP LOCKED`, calls the provider outside any transaction, and finishes only if `attempt_count` still matches (fencing). It writes `receipt_extractions` (immutable trigger), the expense draft and the audit events in one transaction. It also runs `app/services/categorization.py` (`EXPENSE_CATEGORIZATION` jobs, fenced on `attempt_count` + `entity_version`) `app/services/claim_exports.py` (`ExportJobRunner`: export jobs leased and fenced on `lease_token`, adapter called outside any transaction; only when `EXPORT_ADAPTER` isn't `none`) and `app/services/notifications.py` (delivers `notification_outbox` rows through the `Notifier` port; only `LogNotifier` exists). Only the worker reads `ANTHROPIC_API_KEY`.
@@ -111,7 +111,7 @@ For MVP, API-first is acceptable. If UI work is requested:
 ### Infrastructure
 - Docker Compose for local development.
 - PostgreSQL container.
-- Object storage abstraction; local filesystem/MinIO in development, S3-compatible storage in production.
+- Object storage abstraction; local filesystem (or the SeaweedFS `s3` compose profile) in development, S3 in production.
 - Secrets only through environment variables/secret manager; never commit secrets.
 
 ## Repository Structure
@@ -286,6 +286,10 @@ docker compose -f docker/erpnext/compose.yml up -d        # local ERPNext v16 on
 python docker/erpnext/bootstrap.py                        # company, liability account, API key -> var/erpnext/credentials.json
 ERPNEXT_LIVE=1 pytest -m erpnext_live
 
+# S3 storage, live and opt-in (ADR-022): local S3-compatible server (SeaweedFS) on localhost:58333
+docker compose --profile s3 up -d
+S3_LIVE=1 pytest -m s3_live
+
 # web UI (Node >= 22.12; web/)
 cd web && npm ci                  # install (pinned versions, package-lock.json)
 npm run dev                       # http://127.0.0.1:5173, proxies /api to uvicorn on :8000
@@ -297,7 +301,7 @@ npm run e2e                       # opt-in; needs API + `AI_PROVIDER=mock python
 # production (docs/DEPLOYMENT.md; ADR-021). Verified 2026-10-14 against a local copy with DOMAIN=localhost
 docker compose -f docker-compose.prod.yml up -d --build --wait     # needs a production .env (deploy/production.env.example)
 docker compose -f docker-compose.prod.yml exec api python -m app.cli bootstrap-admin --org-name ... --email ... --name ...
-bash deploy/backup.sh                                              # dump + receipt archive; BACKUP_DIR, BACKUP_S3_URI
+bash deploy/backup.sh                                              # dump + QuickBooks token (receipts are in S3); BACKUP_DIR, BACKUP_S3_URI
 bash deploy/restore.sh <expense-*.dump> <files-*.tar.gz>           # replaces DB and files (RESTORE_CONFIRM=yes skips the prompt)
 
 # tests

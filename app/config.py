@@ -48,8 +48,21 @@ class Settings(BaseSettings):
     database_connect_timeout_seconds: int = Field(default=5, ge=1, le=60)
 
     max_upload_bytes: int = Field(default=10 * _MIB, ge=1, le=50 * _MIB)
+    # Receipt store (ADR-022): "local" (LocalFileStorage, development and tests) or "s3"
+    # (Amazon S3 or an S3-compatible server such as MinIO; production).
+    storage_backend: Literal["local", "s3"] = "local"
     # Root for LocalFileStorage. `var/` is gitignored because it holds real receipts.
     storage_local_root: Path = Path("var/storage")
+    # S3: credentials come from boto3's default chain (instance role, AWS_* variables), never
+    # from here. S3_ENDPOINT_URL only for S3-compatible servers.
+    s3_bucket: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
+    s3_prefix: str = Field(default="", pattern=r"^([A-Za-z0-9][A-Za-z0-9_.-]*/)*$")
+    s3_region: str | None = None
+    s3_endpoint_url: str | None = Field(default=None, pattern=r"^https?://[^\s]+$")
+    # Sent with every upload, on top of the bucket's default encryption.
+    s3_server_side_encryption: Literal["AES256", "aws:kms"] | None = "AES256"
+    s3_kms_key_id: str | None = None
+    s3_timeout_seconds: float = Field(default=10, gt=0, le=120)
 
     # Development-only bearer tokens -> identity (ADR-007), as JSON in DEV_AUTH_TOKENS.
     # Tokens are credentials: excluded from repr and model_dump.
@@ -133,6 +146,13 @@ class Settings(BaseSettings):
     qbo_token_store_path: Path = Path("var/qbo/refresh_token")
     qbo_timeout_seconds: float = Field(default=30, gt=0, le=300)
 
+    @field_validator("s3_server_side_encryption", mode="before")
+    @classmethod
+    def _empty_means_no_encryption_header(cls, value: object) -> object:
+        # S3_SERVER_SIDE_ENCRYPTION= (empty) is for S3-compatible servers without SSE support;
+        # Amazon S3 still applies the bucket's default encryption.
+        return None if value == "" else value
+
     @field_validator("oidc_providers")
     @classmethod
     def _provider_names(
@@ -165,6 +185,14 @@ class Settings(BaseSettings):
                 trust_email=True,
             )
         return providers
+
+    @model_validator(mode="after")
+    def _s3_is_configured(self) -> Self:
+        if self.storage_backend == "s3" and not self.s3_bucket:
+            raise ValueError("STORAGE_BACKEND=s3 needs S3_BUCKET.")
+        if self.s3_kms_key_id and self.s3_server_side_encryption != "aws:kms":
+            raise ValueError("S3_KMS_KEY_ID needs S3_SERVER_SIDE_ENCRYPTION=aws:kms.")
+        return self
 
     @model_validator(mode="after")
     def _forbid_dev_auth_in_production(self) -> Self:

@@ -18,7 +18,11 @@ x-app: &app
     DATABASE_URL: postgresql+psycopg://expense:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/expense
     PUBLIC_BASE_URL: https://${DOMAIN:?set DOMAIN in .env}
     SESSION_COOKIE_SECURE: "true"
-    STORAGE_LOCAL_ROOT: /app/var/storage
+    # Receipts in S3 (ADR-022), reached with the EC2 instance role's credentials.
+    STORAGE_BACKEND: s3
+    S3_BUCKET: ${S3_BUCKET:?set S3_BUCKET in .env}
+    S3_REGION: ${AWS_REGION:?set AWS_REGION in .env}
+    AWS_REGION: ${AWS_REGION}
     QBO_TOKEN_STORE_PATH: /app/var/qbo/refresh_token
   logging: &logging
     driver: json-file
@@ -60,8 +64,6 @@ services:
       <<: *app-env
       # Only the worker calls the model provider (least privilege, ADR-009).
       ANTHROPIC_API_KEY: ""
-    volumes:
-      - receipts:/app/var/storage
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -74,7 +76,6 @@ services:
     healthcheck:
       disable: true
     volumes:
-      - receipts:/app/var/storage
       - qbo:/app/var/qbo
     depends_on:
       migrate:
@@ -104,7 +105,6 @@ services:
 
 volumes:
   pgdata:
-  receipts:
   qbo:
   caddy-data:
   caddy-config:

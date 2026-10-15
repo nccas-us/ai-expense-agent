@@ -34,6 +34,9 @@ class _UnavailableStorage:
     def delete(self, key: str) -> None:
         raise ObjectStorageError("bucket unreachable")
 
+    def check(self) -> bool:
+        return False
+
 
 def _count(engine: Engine, model: type[Any]) -> int:
     with Session(engine) as session:

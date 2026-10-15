@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Nightly backup of the single-server stack (ADR-021, docs/DEPLOYMENT.md §7): a database dump
-# plus the receipt files and the QuickBooks token, both needed to restore. Run from the repo
+# plus the rotated QuickBooks token. Receipts live in S3 (ADR-022) and are protected there by
+# bucket versioning, not by this script. Run from the repo
 # directory on the server, as a user that can run docker:
 #   deploy/backup.sh
-# Backups hold receipts and reimbursement details (PII): they are written owner-only and, when
+# Dumps hold reimbursement details and extracted receipt data (PII): they are written owner-only and, when
 # BACKUP_S3_URI is set, uploaded with server-side encryption.
 set -euo pipefail
 
@@ -26,7 +27,7 @@ files="$BACKUP_DIR/files-$stamp.tar.gz"
 # Custom format: compressed, and pg_restore can restore it into an empty database.
 "${COMPOSE[@]}" exec -T postgres pg_dump -U expense -d expense --format=custom >"$db.partial"
 mv "$db.partial" "$db"
-"${COMPOSE[@]}" exec -T worker tar -C /app/var -czf - storage qbo >"$files.partial"
+"${COMPOSE[@]}" exec -T worker tar -C /app/var -czf - qbo >"$files.partial"
 mv "$files.partial" "$files"
 echo "backup: wrote $(basename "$db") ($(du -h "$db" | cut -f1)) and $(basename "$files") ($(du -h "$files" | cut -f1))"
 

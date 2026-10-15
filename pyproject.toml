@@ -29,6 +29,8 @@ dependencies = [
     # Sign-in (ADR-020): Argon2id password hashing; ID-token signature checks for OIDC.
     "argon2-cffi>=25.1,<26",
     "pyjwt[crypto]>=2.15,<3",
+    # S3 receipt storage (ADR-022): app/integrations/storage/s3.py only.
+    "boto3>=1.40,<2",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +41,9 @@ dev = [
     "httpx2>=2.13",
     "ruff>=0.6",
     "mypy>=1.11",
+    # In-process S3 for the storage adapter tests; S3 type stubs for mypy.
+    "moto[s3]>=5.1,<6",
+    "boto3-stubs[s3]>=1.40",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -51,6 +56,7 @@ markers = [
     "postgres: requires a reachable PostgreSQL at DATABASE_URL (auto-skipped otherwise)",
     "quickbooks_live: calls a real QuickBooks sandbox (skipped unless QBO_LIVE=1)",
     "erpnext_live: calls a real ERPNext (skipped unless ERPNEXT_LIVE=1)",
+    "s3_live: calls a real S3-compatible server (skipped unless S3_LIVE=1)",
 ]
 
 [tool.ruff]

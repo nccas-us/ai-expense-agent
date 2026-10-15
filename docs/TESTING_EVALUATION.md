@@ -26,7 +26,7 @@ High coverage for:
 - FastAPI routes + test database.
 - SQLAlchemy repositories.
 - Alembic migration smoke tests.
-- Object storage adapter.
+- Object storage adapter. Local files (`tests/unit/test_local_storage.py`) and S3 against moto (`tests/unit/test_s3_storage.py`). Opt-in: `S3_LIVE=1 pytest -m s3_live` against a real S3-compatible server (`docker compose --profile s3 up -d`), including an API upload, extraction and read-back; passed on 2026-10-15 against SeaweedFS 4.48.
 - Mock AI provider.
 - Mock ERP adapter.
 
